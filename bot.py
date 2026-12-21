@@ -1,3 +1,5 @@
+
+
 # """
 # Telegram bot wrapper for downloader.py  (v8 — sizes, default filename, playlist picker)
 
@@ -64,6 +66,7 @@
 # from bson import ObjectId
 # from pymongo import MongoClient
 # from pymongo.errors import DuplicateKeyError
+# import linkpanel
 
 # from telegram import (
 #     BotCommand,
@@ -170,6 +173,13 @@
 # COOKIE_PROMPT = re.compile(r"firefox cookies", re.I)
 # HEADER_PROMPT = re.compile(r"^(Referer|Origin|User-Agent|Cookie):$", re.I)
 # URL_LINE = re.compile(r"^https?://\S+$", re.I)
+# CHAPTER_LINE = re.compile(r"^C\s+(\d+)\)\s+(.*?)\s+\[([0-9:]+)-([0-9:]+)\]\s*$")
+# AUDIO_LINE = re.compile(r"^A\s+(\d+)\)\s+(.*?)\s*$")
+# EST_LINE = re.compile(r"^Est:\s*(\d+)\.\s*(.*?)\s+~(\S+)\s*$")
+# NOTE_LINE = re.compile(r"^Note:\s*(.*?)\s*$")
+# CHAPTER_PROMPT = re.compile(r"(chapter number|شماره بخش)", re.I)
+# AUDIO_PROMPT = re.compile(r"(choose audio|انتخاب صدا)", re.I)
+# RANGE_PROMPT = re.compile(r"(time range|بازه زمانی)", re.I)
 
 # SKIP_SUFFIX = (".part", ".ytdl", ".temp", ".tmp")
 
@@ -318,6 +328,19 @@
 #     "sel_go": ("⬇️ دانلود ({n})", "⬇️ Download ({n})"),
 #     "sel_one": ("🔗 فقط همین لینک", "🔗 Only this link"),
 #     "sel_empty": ("حداقل یک ویدیو را انتخاب کنید.", "Select at least one video."),
+#     # ---- advanced stream downloader (HLS) -------------------------
+#     "b_adv": ("📡 دانلودر استریم پیشرفته", "📡 Advanced Stream Downloader"),
+#     "adv_head": ("📡 دانلودر استریم پیشرفته\n\nیک ابزار را انتخاب کنید؛ بعد لینک m3u8 / HLS خود را بفرستید:",
+#                  "📡 Advanced Stream Downloader\n\nPick a tool, then send your m3u8 / HLS link:"),
+#     "adv_m3u8": ("🔗 M3U8 Downloader", "🔗 M3U8 Downloader"),
+#     "adv_analyze": ("🔍 HLS Analyzer", "🔍 HLS Analyzer"),
+#     "adv_quality": ("🎛 Quality Selector", "🎛 Quality Selector"),
+#     "adv_media": ("🎚 Audio & Subtitle", "🎚 Audio & Subtitle"),
+#     "adv_range": ("⏱ Time Range", "⏱ Time Range"),
+#     "adv_inspect": ("🧪 Stream Inspector", "🧪 Stream Inspector"),
+#     "adv_hint": ("📡 ابزار: {t}\nحالا لینک m3u8 / HLS را بفرستید.", "📡 Tool: {t}\nNow send the m3u8 / HLS link."),
+#     "adv_bad": ("❌ این ابزار فقط برای لینک‌های استریم (m3u8 / HLS) است، نه یوتیوب.",
+#                 "❌ This tool is only for stream links (m3u8 / HLS), not YouTube."),
 #     # ---- site shortcuts / special area ----------------------------
 #     "b_special": ("🔐 بخش ویژه", "🔐 Special area"),
 #     "b_yt": ("▶️ یوتیوب", "▶️ YouTube"),
@@ -326,9 +349,15 @@
 #     "b_ph": ("Pornhub", "Pornhub"),
 #     "b_bg": ("Beeg", "Beeg"),
 #     "site_yt": ("▶️ یوتیوب\n\nلینک ویدیو، Shorts، پلی‌لیست یا کانال را بفرستید.\n"
+#                 "• کیفیت‌ها با جزئیات کامل (FPS، کدک، HDR، بیت‌ریت، حجم) نمایش داده می‌شوند.\n"
+#                 "• ویدیوی چندبخشی (Chapter): فقط همان بخش را دانلود کنید.\n"
+#                 "• ویدیوی چندزبانه: ترک صوتی را قبل از دانلود انتخاب کنید.\n"
 #                 "• بعد از لینک ویدیو می‌توانید ویدیوهای دیگر همان کانال را هم انتخاب کنید "
 #                 "(تنظیمات ← «ویدیوهای کانال»).\n• چند لینک (هر کدام در یک خط) = صف.",
 #                 "▶️ YouTube\n\nSend a video, Shorts, playlist or channel link.\n"
+#                 "• Qualities are shown in full detail (FPS, codec, HDR, bitrate, size).\n"
+#                 "• Chaptered videos: download just one chapter.\n"
+#                 "• Multi-language videos: pick the audio track before downloading.\n"
 #                 "• After a video link you can pick other videos of the same channel "
 #                 "(Settings → \"Channel videos\").\n• Several links (one per line) = queue."),
 #     "site_ig": ("📸 اینستاگرام\n\nلینک پست، ریلز یا آلبوم را بفرستید.\n"
@@ -343,7 +372,7 @@
 #                 "Pornhub\n\nSend a video, playlist or model/channel link."),
 #     "site_bg": ("Beeg\n\nلینک صفحهٔ ویدیو را بفرستید. پیدا کردن کیفیت‌ها چند ثانیه طول می‌کشد.",
 #                 "Beeg\n\nSend the video page link. Finding the qualities takes a few seconds."),
-#     "sp_head": ("🔐 بخش ویژه\n\nیکی را انتخاب کنید:", "🔐 Special area\n\nChoose one:"),
+#     "sp_head": ("🔐 بخش ویژه\n\nلینک ویژه خود را بفرستید:", "🔐 Special area\n\nSend your special link:"),
 #     "sp_ask": ("🔐 این بخش قفل است.\nرمز دسترسی را بفرستید (پیام شما بلافاصله پاک می‌شود).\n"
 #                "فقط یک بار لازم است؛ بعد از آن دسترسی شما دائمی می‌شود.",
 #                "🔐 This area is locked.\nSend the access password (your message is deleted right away).\n"
@@ -355,6 +384,13 @@
 #     "sp_lock": ("⛔ تلاش‌های زیاد. {m} دقیقه صبر کنید.", "⛔ Too many attempts. Wait {m} min."),
 #     "adult_locked": ("🔐 این سایت فقط برای کاربران مجاز است. از «بخش ویژه» (/special) وارد شوید.",
 #                      "🔐 This site is for authorized users only. Open the special area (/special)."),
+#         "opt_head": ("⚙️ این لینک را چطور دانلود کنم؟", "⚙️ How should I download this link?"),
+#     "opt_normal": ("⬇️ دانلود عادی", "⬇️ Normal download"),
+#     "opt_audio": ("🎵 فقط صدا", "🎵 Audio only"),
+#     "opt_range": ("⏱ بازه زمانی (مثلاً 30:00-45:00)", "⏱ Time range (e.g. 30:00-45:00)"),
+#     "opt_subs": ("💬 با زیرنویس", "💬 With subtitles"),
+#     "site_wrong": ("❌ الان روی حالت «{s}» هستید و فقط لینک همان سایت قبول می‌شود.\nبرای سایت دیگر /start بزنید و آن را انتخاب کنید.",
+#                    "❌ You are in \"{s}\" mode; only links from that site are accepted.\nUse /start and pick another site."),
 #     "settings_text": (
 #         "⚙️ تنظیمات (روی هر دکمه بزنید تا عوض شود)\n\n"
 #         "🎯 کیفیت: انتخاب خودکار به‌جای پرسیدن\n"
@@ -971,6 +1007,17 @@
 # RATE = {}       # uid -> [timestamps]
 # JOB_SEM = None
 # FFMPEG = None
+# HLS_TOOL = {}   # chat_id -> downloader DL_HLS_MODE value ("analyze" / "range" / "subs" / "")
+# PENDING = {}     # chat_id -> (uid, url) منتظر انتخاب از منوی گزینه‌ها
+# SITE_MODE = {}   # chat_id -> "yt" | "ig" | "tt" | "ph" | "bg"
+# SITE_HOSTS = {
+#     "yt": ("youtube.com", "youtu.be"),
+#     "ig": ("instagram.com", "instagr.am"),
+#     "tt": ("tiktok.com",),
+#     "ph": ("pornhub",),
+#     "bg": ("beeg",),
+# }
+
 
 
 # class Session:
@@ -1013,6 +1060,11 @@
 #         self.dest = None           # {"bot": bool, "chs": [channel docs]}
 #         self.dest_sel = None       # live selection while the user chooses
 #         self.dest_chs = []
+#         # ---- new downloader features (chapters / audio tracks / notes) ----
+#         self.chapters = []         # [(i, title, start, end)]  "C i) title [a-b]"
+#         self.audio_tracks = []     # [(i, label)]              "A i) lang • codec • kbps"
+#         self.notes = []            # "Note:" / "Est:" lines relayed to the user
+#         self.hls_tool = ""         # DL_HLS_MODE for the advanced stream tools
 
 #     def alive(self):
 #         return self.proc is not None and self.proc.returncode is None
@@ -1700,6 +1752,10 @@
 #     if dest is None or s.cancelled:
 #         return False
 
+#     ext = f.suffix.lower()
+#     if ext in (".srt", ".m4a", ".mka") and size <= MAX_UPLOAD:
+#         return await send_one(bot, chat_id, s, f, st, kind="audio" if ext == ".m4a" else "file")
+
 #     # ---- audio only -------------------------------------------------
 #     if action == "audio" or (action is None and st["send_as"] == "audio"):
 #         a = await extract_audio(bot, chat_id, s, f)
@@ -1822,8 +1878,10 @@
 #         elif s.ask == "name":
 #             line += ":"
 #         lines.append(line)
-#     if s.ask in ("yn", "header") and s.ask_text:
-#         lines.append(("❓ " if s.ask == "yn" else "✏️ ") + s.ask_text)
+#     if s.ask in ("yn", "header", "range") and s.ask_text:
+#         lines.append(("❓ " if s.ask == "yn" else "✏️ ") + s.ask_text[:300])
+#     for n_ in s.notes[-6:]:
+#         lines.append("ℹ️ " + n_)
 #     if s.stage:
 #         lines.append(s.stage)
 #     elif s.bar:
@@ -1907,6 +1965,14 @@
 #         t = text.strip()
 #         if t:
 #             s.name_default = t
+#     elif s.ask == "chapter":
+#         fa_ = s.lang == "fa"
+#         s.notes.append(("📑 بخش: " if fa_ else "📑 Chapter: ") + (label or text)[:80])
+#         s.chapters = []
+#     elif s.ask == "audio":
+#         fa_ = s.lang == "fa"
+#         s.notes.append(("🎚 صدا: " if fa_ else "🎚 Audio: ") + (label or text)[:80])
+#         s.audio_tracks = []
 #     s.ask = None
 #     s.markup = None
 
@@ -1997,12 +2063,43 @@
 #     elif kind == "header":
 #         s.markup = kb([[InlineKeyboardButton(T(lang, "skip"), callback_data="ans:__skip__")]])
 
+#     elif kind == "chapter":
+#         fa_ = s.lang == "fa"
+#         rows_btns = [
+#             [InlineKeyboardButton(f"{i}. {t[:30]} [{a}-{b}]"[:60], callback_data=f"ans:{i}")]
+#             for i, t, a, b in s.chapters[:12]
+#         ]
+#         rows_btns.append([InlineKeyboardButton(
+#             "🎬 کل ویدیو" if fa_ else "🎬 Whole video", callback_data="ans:0")])
+#         s.markup = kb(rows_btns)
+
+#     elif kind == "audio":
+#         rows_btns = [
+#             [InlineKeyboardButton(lbl[:60], callback_data=f"ans:{i}")]
+#             for i, lbl in s.audio_tracks[:12]
+#         ]
+#         rows_btns.append([InlineKeyboardButton(
+#             T(lang, "skip"), callback_data="ans:0")])
+#         s.markup = kb(rows_btns)
+
+#     elif kind == "range":
+#         rows_btns = [[InlineKeyboardButton(
+#             T(lang, "skip"), callback_data="ans:__skip__")]]
+#         s.markup = kb(rows_btns)
+
 
 # async def process_parts(bot, chat_id, s, parts, idle):
 #     for part in parts:
+#         # part = ANSI.sub("", part).strip()
+#         # if not part:
+#         #     print("[DL]", part)   # ← اضافه کن
+#         #     # continue
+
 #         part = ANSI.sub("", part).strip()
 #         if not part:
 #             continue
+#         if not part.startswith("[download]"):
+#             print("[DL]", part, flush=True)
 
 #         pm = PROGRESS.search(part)
 #         if pm:
@@ -2022,6 +2119,9 @@
 #             s.quality_txt = None
 #             s.name_seen = False
 #             s.name_default = ""
+#             s.chapters = []
+#             s.audio_tracks = []
+#             s.notes = []
 #             continue
 
 #         lm = LIST_LINE.match(part)
@@ -2034,6 +2134,26 @@
 #         im = ITEM_LINE.match(part)
 #         if im:
 #             s.items.append((int(im.group(1)), im.group(2), im.group(3)))
+#             continue
+
+#         cm = CHAPTER_LINE.match(part)
+#         if cm:
+#             s.chapters.append((int(cm.group(1)), cm.group(2), cm.group(3), cm.group(4)))
+#             continue
+
+#         am = AUDIO_LINE.match(part)
+#         if am:
+#             s.audio_tracks.append((int(am.group(1)), am.group(2)))
+#             continue
+
+#         em = EST_LINE.match(part)
+#         if em:
+#             s.notes.append(f"{em.group(2)[:50]} ~{em.group(3)}")
+#             continue
+
+#         nm = NOTE_LINE.match(part)
+#         if nm:
+#             s.notes.append(nm.group(1)[:120])
 #             continue
 
 #         m = OPTION_RE.match(part)
@@ -2072,6 +2192,18 @@
 #             s.ask = "quality"
 #             s.ask_handled = False
 #             s.quality_txt = ""
+#         elif CHAPTER_PROMPT.search(part):
+#             s.ask = "chapter"
+#             s.ask_handled = False
+#             s.ask_text = part
+#         elif AUDIO_PROMPT.search(part):
+#             s.ask = "audio"
+#             s.ask_handled = False
+#             s.ask_text = part
+#         elif RANGE_PROMPT.search(part):
+#             s.ask = "range"
+#             s.ask_handled = False
+#             s.ask_text = part
 #         # anything else printed by the downloader is hidden on purpose
 
 #     if s.ask in ("yn", "header") and s.ask_text:
@@ -2123,10 +2255,11 @@
 # # Jobs
 # # ---------------------------------------------------------------------
 
-# def start_job(bot, chat_id, u, url):
+# def start_job(bot, chat_id, u, url, hls_tool=""):
 #     job_dir = JOBS_DIR / uuid.uuid4().hex[:10]
 #     job_dir.mkdir(parents=True)
 #     s = Session(job_dir, u, url)
+#     s.hls_tool = hls_tool
 #     sessions[chat_id] = s
 #     spawn(run_job(bot, chat_id, s, url))
 
@@ -2148,7 +2281,7 @@
 #     return None
 
 
-# async def submit(bot, chat_id, u, urls, reply):
+# async def submit(bot, chat_id, u, urls, reply, hls_tool=""):
 #     """Validate links, then start the first one or add to the queue."""
 #     lang = ulang(u)
 #     uid = u["uid"]
@@ -2181,7 +2314,7 @@
 #             await reply(err)
 #             return
 #         first, good = good[0], good[1:]
-#         start_job(bot, chat_id, u, first)
+#         start_job(bot, chat_id, u, first, hls_tool)
 #     if good:
 #         qu = queues.setdefault(chat_id, [])
 #         room = cap - len(qu)
@@ -2224,6 +2357,8 @@
 #     # playlist / channel picker options for downloader.py
 #     env["DL_CHANNEL_PROMPT"] = "1" if get_settings(s.uid)["more"] == "on" else "0"
 #     env["DL_PLAYLIST_MAX"] = str(PLAYLIST_MAX)
+#     if getattr(s, "hls_tool", ""):
+#         env["DL_HLS_MODE"] = s.hls_tool
 #     got = False
 
 #     try:
@@ -2241,7 +2376,7 @@
 #         if got and not s.cancelled:
 #             s.proc = await asyncio.create_subprocess_exec(
 #                 sys.executable, "-u", "-c",
-#                 RUNNER.format(base=str(BASE_DIR)),
+#                 linkpanel.runner(first_input, env, RUNNER.format(base=str(BASE_DIR))),
 #                 cwd=str(s.dir),
 #                 env=env,
 #                 stdin=asyncio.subprocess.PIPE,
@@ -2270,7 +2405,7 @@
 #                 if not files:
 #                     await bot.send_message(chat_id, T(lang, "no_file"))
 #                     add_history(s.uid, s.url, "-", 0, False)
-#                 st = get_settings(s.uid)
+#                 st = {**get_settings(s.uid), **linkpanel.overrides(s.url)}
 #                 for f in files:
 #                     if s.cancelled:
 #                         break
@@ -2484,6 +2619,8 @@
 #     ], [
 #         InlineKeyboardButton(T(lang, "b_special"), callback_data="special:open"),
 #     ], [
+#         InlineKeyboardButton(T(lang, "b_adv"), callback_data="adv:open"),
+#     ], [
 #         InlineKeyboardButton(T(lang, "b_settings"), callback_data="menu:settings"),
 #         InlineKeyboardButton(T(lang, "b_files"), callback_data="menu:files"),
 #     ], [
@@ -2498,9 +2635,6 @@
 
 # def special_view(lang):
 #     return InlineKeyboardMarkup([[
-#         InlineKeyboardButton(T(lang, "b_ph"), callback_data="site:ph"),
-#         InlineKeyboardButton(T(lang, "b_bg"), callback_data="site:bg"),
-#     ], [
 #         InlineKeyboardButton(T(lang, "close"), callback_data="close"),
 #     ]])
 
@@ -3132,6 +3266,9 @@
 #         await context.bot.send_message(chat_id, text2, reply_markup=markup)
 #         return
 
+#     if await linkpanel.on_text(update, context, u, text):
+#         return
+
 #     urls = extract_urls(text)
 #     s = sessions.get(chat_id)
 #     if s:
@@ -3153,7 +3290,17 @@
 #     if not urls:
 #         await msg.reply_text(T(lang, "send_link"))
 #         return
-#     await submit(context.bot, chat_id, u, urls, msg.reply_text)
+
+#     hls_tool = ""
+#     if chat_id in HLS_TOOL:
+#         tool = HLS_TOOL.pop(chat_id)
+#         hosts = [(urlparse(x).hostname or "") for x in urls]
+#         if any(("youtube" in h or "youtu.be" in h) for h in hosts):
+#             await msg.reply_text(T(lang, "adv_bad"))
+#             return
+#         hls_tool = tool
+
+#     await submit(context.bot, chat_id, u, urls, msg.reply_text, hls_tool)
 
 
 # async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3204,12 +3351,17 @@
 #     uid = u["uid"]
 #     lang = ulang(u)
 
+#     if await linkpanel.on_button(update, context, u):
+#         return
+
 #     if data.startswith("site:"):
 #         key = data[5:]
 #         if key in ("ph", "bg") and not has_adult(u):
 #             await q_.answer(T(lang, "adult_locked"), show_alert=True)
 #             return
 #         await q_.answer()
+#         SITE_MODE[chat_id] = key
+#         HLS_TOOL.pop(chat_id, None)
 #         if ("site_" + key) in STR:
 #             await bot.send_message(chat_id, T(lang, "site_" + key))
 #         return
@@ -3217,6 +3369,31 @@
 #     if data == "special:open":
 #         await q_.answer()
 #         await open_special(bot, chat_id, context, u)
+#         return
+
+#     if data == "adv:open":
+#         await q_.answer()
+#         rows_ = [
+#             [InlineKeyboardButton(T(lang, "adv_m3u8"), callback_data="adv:t:m3u8"),
+#              InlineKeyboardButton(T(lang, "adv_analyze"), callback_data="adv:t:analyze")],
+#             [InlineKeyboardButton(T(lang, "adv_quality"), callback_data="adv:t:quality"),
+#              InlineKeyboardButton(T(lang, "adv_media"), callback_data="adv:t:subs")],
+#             [InlineKeyboardButton(T(lang, "adv_range"), callback_data="adv:t:range"),
+#              InlineKeyboardButton(T(lang, "adv_inspect"), callback_data="adv:t:inspect")],
+#             [InlineKeyboardButton(T(lang, "close"), callback_data="close")],
+#         ]
+#         await bot.send_message(chat_id, T(lang, "adv_head"), reply_markup=InlineKeyboardMarkup(rows_))
+#         return
+
+#     if data.startswith("adv:t:"):
+#         tool = data[6:]
+#         labels = {"m3u8": "adv_m3u8", "quality": "adv_quality", "analyze": "adv_analyze",
+#                   "inspect": "adv_inspect", "subs": "adv_media", "range": "adv_range"}
+#         HLS_TOOL[chat_id] = {"m3u8": "", "quality": "", "analyze": "analyze",
+#                              "inspect": "analyze", "subs": "subs", "range": "range"}.get(tool, "")
+#         await q_.answer()
+#         SITE_MODE.pop(chat_id, None)
+#         await bot.send_message(chat_id, T(lang, "adv_hint", t=T(lang, labels.get(tool, "adv_m3u8"))))
 #         return
 
 #     if data.startswith("adm:"):
@@ -3552,6 +3729,7 @@
 #     migrate_sqlite()
 #     sync_files()
 #     setup_ffmpeg()
+#     linkpanel.init(sys.modules[__name__])
 #     print("MongoDB:", MONGO_URI, "| db:", MONGO_DB)
 #     print("ffmpeg:", FFMPEG or "NOT FOUND (compress/split/audio disabled)")
 #     print("Downloads folder:", DOWNLOADS_DIR)
@@ -3603,89 +3781,21 @@
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    
-
 """
-Telegram bot wrapper for downloader.py  (v8 — sizes, default filename, playlist picker)
+Telegram bot wrapper for downloader.py  (v9 — YouTube • Instagram • special area)
 
 The bot runs downloader.main() in a subprocess, relays ONLY what matters to
 Telegram (video title, quality list with sizes, filename, progress bar, playlist
 picker) and feeds the user's answers to its input() calls.
 
-What's new in v8
-  * Quality buttons show the estimated size of every quality (e.g. "240p • 15.2 MB").
-  * The filename prompt shows the default name (the video title); one tap accepts it.
-    "Auto" filename now means "use the video title".
-  * Playlist / channel picker: send a YouTube video and the bot can offer the other
-    videos of the channel; playlist, channel, Pornhub model/channel and TikTok profile
-    links show a paged checklist.  Setting: "Suggest channel videos" (on/off).
+Supported sites: YouTube, Instagram and the special area (Pornhub, Beeg).
 
 Environment variables
   BOT_TOKEN       (required)  token from @BotFather
   MONGO_URI       mongodb://localhost:27017   (default)
   MONGO_DB        dlbot                       (default)
   MIGRATE_SQLITE  1 = import the old bot.db into MongoDB once, then rename it
-  ADMIN_IDS       comma separated Telegram numeric IDs of admins
+  ADMIN_IDS       comma separated Telegram numeric IDs of admins (owners)
                   (if empty, ALLOWED_USERS are used as admins)
   ALLOWED_USERS   old variable; these IDs are pre-approved
   REGISTRATION    open (default) | approval | invite
@@ -3698,13 +3808,13 @@ Environment variables
   MAX_QUEUE       queue length per user (default 10)
   MAX_CHANNELS    channels/groups per user (default 10)
   PLAYLIST_MAX    max videos read from a playlist (default 50)
-  GROUP_LINKS     1 (default) = react to video links posted in groups, 0 = off
-  GROUP_DOMAINS   comma list of sites the bot reacts to in groups (".m3u8" = any m3u8 link)
   SESSION_HOURS   PIN auto-lock after N hours idle (default 12)
   SUPPORT_ID      Telegram numeric ID of the support person (shown to users)
   ADMIN_ONLY_DOMAINS  comma list, only admins may use them
   BLOCKED_DOMAINS     comma list nobody (except admins) may use
   BLOCK_PRIVATE       1 (default) = refuse localhost / LAN addresses
+  ADULT_PASSWORD  password of the special area
+  ADULT_DOMAINS   special-area sites (default pornhub,beeg)
 
 Install:  pip install "python-telegram-bot>=20" imageio-ffmpeg pymongo
 """
@@ -3725,8 +3835,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from datetime import datetime
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import urlparse
 
 from bson import ObjectId
 from pymongo import MongoClient
@@ -3792,12 +3901,6 @@ MAX_JOBS = max(1, _int("MAX_JOBS", 2))
 MAX_QUEUE = _int("MAX_QUEUE", 10)
 MAX_CHANNELS = max(1, _int("MAX_CHANNELS", 10))
 PLAYLIST_MAX = max(2, _int("PLAYLIST_MAX", 50))
-GROUP_LINKS = os.environ.get("GROUP_LINKS", "1") != "0"
-GROUP_DOMAINS = _list(
-    "GROUP_DOMAINS",
-    "youtube.com,youtu.be,pornhub.com,beeg.com,instagram.com,tiktok.com,twitter.com,x.com,"
-    "facebook.com,fb.watch,vimeo.com,twitch.tv,reddit.com,dailymotion.com,.m3u8",
-)
 SESSION_HOURS = max(1, _int("SESSION_HOURS", 12))
 SUPPORT_ID = next(iter(_ids("SUPPORT_ID")), None) or (next(iter(ADMINS), None))
 ADMIN_ONLY_DOMAINS = _list("ADMIN_ONLY_DOMAINS", "")
@@ -3806,6 +3909,14 @@ BLOCK_PRIVATE = os.environ.get("BLOCK_PRIVATE", "1") != "0"
 # special area (adult sites): only admins, VIPs and users who were granted access / know the password
 ADULT_PASSWORD = os.environ.get("ADULT_PASSWORD", "")
 ADULT_DOMAINS = _list("ADULT_DOMAINS", "pornhub,beeg")
+
+# the only sites the bot accepts (exact domain or any subdomain of it)
+SUPPORTED_DOMAINS = (
+    "youtube.com", "youtu.be",
+    "instagram.com", "instagr.am",
+    "pornhub.com", "pornhub.org", "pornhub.net",
+    "beeg.com",
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 JOBS_DIR = BASE_DIR / "jobs"
@@ -3918,6 +4029,8 @@ STR = {
              "You need a subscription to continue.\n"
              "Contact support via /support."),
     "badurl": ("❌ لینک معتبر نیست.", "❌ Invalid link."),
+    "unsupported": ("❌ این سایت پشتیبانی نمی‌شود. فقط یوتیوب، اینستاگرام و بخش ویژه فعال هستند.",
+                    "❌ This site is not supported. Only YouTube, Instagram and the special area are available."),
     "private": ("🛡 این آدرس مجاز نیست.", "🛡 This address is not allowed."),
     "restricted": ("🛡 این سایت فقط برای مدیر مجاز است.", "🛡 This site is restricted to the admin."),
     "blocked": ("🛡 این سایت مسدود است.", "🛡 This site is blocked."),
@@ -3993,24 +4106,10 @@ STR = {
     "sel_go": ("⬇️ دانلود ({n})", "⬇️ Download ({n})"),
     "sel_one": ("🔗 فقط همین لینک", "🔗 Only this link"),
     "sel_empty": ("حداقل یک ویدیو را انتخاب کنید.", "Select at least one video."),
-    # ---- advanced stream downloader (HLS) -------------------------
-    "b_adv": ("📡 دانلودر استریم پیشرفته", "📡 Advanced Stream Downloader"),
-    "adv_head": ("📡 دانلودر استریم پیشرفته\n\nیک ابزار را انتخاب کنید؛ بعد لینک m3u8 / HLS خود را بفرستید:",
-                 "📡 Advanced Stream Downloader\n\nPick a tool, then send your m3u8 / HLS link:"),
-    "adv_m3u8": ("🔗 M3U8 Downloader", "🔗 M3U8 Downloader"),
-    "adv_analyze": ("🔍 HLS Analyzer", "🔍 HLS Analyzer"),
-    "adv_quality": ("🎛 Quality Selector", "🎛 Quality Selector"),
-    "adv_media": ("🎚 Audio & Subtitle", "🎚 Audio & Subtitle"),
-    "adv_range": ("⏱ Time Range", "⏱ Time Range"),
-    "adv_inspect": ("🧪 Stream Inspector", "🧪 Stream Inspector"),
-    "adv_hint": ("📡 ابزار: {t}\nحالا لینک m3u8 / HLS را بفرستید.", "📡 Tool: {t}\nNow send the m3u8 / HLS link."),
-    "adv_bad": ("❌ این ابزار فقط برای لینک‌های استریم (m3u8 / HLS) است، نه یوتیوب.",
-                "❌ This tool is only for stream links (m3u8 / HLS), not YouTube."),
     # ---- site shortcuts / special area ----------------------------
     "b_special": ("🔐 بخش ویژه", "🔐 Special area"),
     "b_yt": ("▶️ یوتیوب", "▶️ YouTube"),
     "b_ig": ("📸 اینستاگرام", "📸 Instagram"),
-    "b_tt": ("🎵 تیک‌تاک", "🎵 TikTok"),
     "b_ph": ("Pornhub", "Pornhub"),
     "b_bg": ("Beeg", "Beeg"),
     "site_yt": ("▶️ یوتیوب\n\nلینک ویدیو، Shorts، پلی‌لیست یا کانال را بفرستید.\n"
@@ -4029,10 +4128,6 @@ STR = {
                 "• آلبوم‌های چندتایی با هم دانلود می‌شوند.\n• محتوای خصوصی دانلود نمی‌شود.",
                 "📸 Instagram\n\nSend a post, reel or album link.\n"
                 "• Multi-item albums are downloaded together.\n• Private content cannot be downloaded."),
-    "site_tt": ("🎵 تیک‌تاک\n\nلینک ویدیو را بفرستید (tiktok.com یا vm.tiktok.com).\n"
-                "• لینک پروفایل (@name) لیست ویدیوها را برای انتخاب نشان می‌دهد.",
-                "🎵 TikTok\n\nSend a video link (tiktok.com or vm.tiktok.com).\n"
-                "• A profile link (@name) shows a list of videos to pick from."),
     "site_ph": ("Pornhub\n\nلینک ویدیو، پلی‌لیست یا صفحهٔ مدل/کانال را بفرستید.",
                 "Pornhub\n\nSend a video, playlist or model/channel link."),
     "site_bg": ("Beeg\n\nلینک صفحهٔ ویدیو را بفرستید. پیدا کردن کیفیت‌ها چند ثانیه طول می‌کشد.",
@@ -4049,13 +4144,6 @@ STR = {
     "sp_lock": ("⛔ تلاش‌های زیاد. {m} دقیقه صبر کنید.", "⛔ Too many attempts. Wait {m} min."),
     "adult_locked": ("🔐 این سایت فقط برای کاربران مجاز است. از «بخش ویژه» (/special) وارد شوید.",
                      "🔐 This site is for authorized users only. Open the special area (/special)."),
-        "opt_head": ("⚙️ این لینک را چطور دانلود کنم؟", "⚙️ How should I download this link?"),
-    "opt_normal": ("⬇️ دانلود عادی", "⬇️ Normal download"),
-    "opt_audio": ("🎵 فقط صدا", "🎵 Audio only"),
-    "opt_range": ("⏱ بازه زمانی (مثلاً 30:00-45:00)", "⏱ Time range (e.g. 30:00-45:00)"),
-    "opt_subs": ("💬 با زیرنویس", "💬 With subtitles"),
-    "site_wrong": ("❌ الان روی حالت «{s}» هستید و فقط لینک همان سایت قبول می‌شود.\nبرای سایت دیگر /start بزنید و آن را انتخاب کنید.",
-                   "❌ You are in \"{s}\" mode; only links from that site are accepted.\nUse /start and pick another site."),
     "settings_text": (
         "⚙️ تنظیمات (روی هر دکمه بزنید تا عوض شود)\n\n"
         "🎯 کیفیت: انتخاب خودکار به‌جای پرسیدن\n"
@@ -4089,7 +4177,7 @@ STR = {
         "Manage channels and groups: /channels"),
     "help": (
         "📖 راهنما\n\n"
-        "• لینک ویدیو را بفرستید (یوتیوب، سرویس‌های ویژه، m3u8 و …).\n"
+        "• لینک ویدیو را بفرستید (یوتیوب، اینستاگرام یا بخش ویژه).\n"
         "• با دکمه‌ها به سؤال‌ها جواب بدهید (یا تایپ کنید). کنار هر کیفیت حجم تقریبی آن نوشته می‌شود.\n"
         "• لینک پلی‌لیست/کانال (یا ویدیوی یوتیوب + «ویدیوهای بیشتر») = لیست قابل انتخاب.\n"
         "• چند لینک (هر کدام در یک خط) یا /add لینک = صف.\n"
@@ -4108,7 +4196,7 @@ STR = {
         "/pin تنظیم رمز  •  /removepin حذف رمز  •  /lock قفل فوری\n"
         "/redeem کد دعوت",
         "📖 Help\n\n"
-        "• Send a video link (YouTube, special services, m3u8, …).\n"
+        "• Send a video link (YouTube, Instagram or the special area).\n"
         "• Answer the questions with the buttons (or type). Every quality shows its approximate size.\n"
         "• A playlist/channel link (or a YouTube video + \"more videos\") shows a selectable list.\n"
         "• Several links (one per line) or /add <link> = queue.\n"
@@ -4317,8 +4405,6 @@ HIST = MDB["history"]
 INVITES = MDB["invites"]    # _id = code
 KV = MDB["kv"]              # _id = key
 CHANNELS = MDB["channels"]  # one doc per (user, channel/group)
-CACHE = MDB["cache"]        # url+quality -> telegram file_id (NO video data, just an id)
-GLINKS = MDB["glinks"]      # links seen in groups, waiting to be opened in private chat
 FILES = MDB["files"]        # metadata of files kept on disk (/files)
 
 USER_DEFAULTS = {
@@ -4339,7 +4425,6 @@ def init_db():
     FILES.create_index([("uid", 1), ("ts", -1)])
     FILES.create_index("path")
     USERS.create_index("status")
-    GLINKS.create_index("created", expireAfterSeconds=86400)   # group links expire after 24h
 
 
 def _norm(d):
@@ -4672,17 +4757,13 @@ background = set()
 RATE = {}       # uid -> [timestamps]
 JOB_SEM = None
 FFMPEG = None
-HLS_TOOL = {}   # chat_id -> downloader DL_HLS_MODE value ("analyze" / "range" / "subs" / "")
-PENDING = {}     # chat_id -> (uid, url) منتظر انتخاب از منوی گزینه‌ها
-SITE_MODE = {}   # chat_id -> "yt" | "ig" | "tt" | "ph" | "bg"
+SITE_MODE = {}   # chat_id -> "yt" | "ig" | "ph" | "bg"
 SITE_HOSTS = {
     "yt": ("youtube.com", "youtu.be"),
     "ig": ("instagram.com", "instagr.am"),
-    "tt": ("tiktok.com",),
     "ph": ("pornhub",),
     "bg": ("beeg",),
 }
-
 
 
 class Session:
@@ -4725,11 +4806,10 @@ class Session:
         self.dest = None           # {"bot": bool, "chs": [channel docs]}
         self.dest_sel = None       # live selection while the user chooses
         self.dest_chs = []
-        # ---- new downloader features (chapters / audio tracks / notes) ----
+        # ---- chapters / audio tracks / notes ----
         self.chapters = []         # [(i, title, start, end)]  "C i) title [a-b]"
         self.audio_tracks = []     # [(i, label)]              "A i) lang • codec • kbps"
         self.notes = []            # "Note:" / "Est:" lines relayed to the user
-        self.hls_tool = ""         # DL_HLS_MODE for the advanced stream tools
 
     def alive(self):
         return self.proc is not None and self.proc.returncode is None
@@ -4793,10 +4873,6 @@ def fmt_dur(sec):
 
 def fmt_time(ts):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
-
-
-def auto_name():
-    return "video_" + time.strftime("%Y%m%d_%H%M%S")
 
 
 def unique_path(folder, name):
@@ -4864,17 +4940,6 @@ def pick_quality(options, pref):
     return min(options, key=lambda o: o[1])
 
 
-async def send_text(bot, chat_id, text, markup=None):
-    text = text.strip()
-    chunks = []
-    while text:
-        chunks.append(text[:4000])
-        text = text[4000:]
-    for i, c in enumerate(chunks):
-        last = i == len(chunks) - 1
-        await bot.send_message(chat_id, c, reply_markup=markup if last else None)
-
-
 async def feed(s, text):
     try:
         s.proc.stdin.write((text + "\n").encode("utf-8"))
@@ -4906,14 +4971,20 @@ def has_adult(u):
     return u["role"] in ("admin", "vip") or bool(u.get("adult"))
 
 
+def is_supported(host):
+    return any(host == d or host.endswith("." + d) for d in SUPPORTED_DOMAINS)
+
+
 async def check_url(u, url):
     """Returns an error key (see STR) or None."""
     p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         return "badurl"
+    host = p.hostname.lower()
+    if not is_supported(host):
+        return "unsupported"
     if u["role"] == "admin":
         return None
-    host = p.hostname.lower()
     if any(d in host for d in BLOCKED_DOMAINS):
         return "blocked"
     if any(d in host for d in ADMIN_ONLY_DOMAINS):
@@ -4926,7 +4997,7 @@ async def check_url(u, url):
 
 
 async def notify_admins(bot, text, markup=None):
-    for aid in ADMINS:
+    for aid in list(ADMINS):
         try:
             await bot.send_message(aid, text, reply_markup=markup)
         except Exception:
@@ -5418,7 +5489,7 @@ async def process_file(bot, chat_id, s, f, st, from_pc=False, action=None):
         return False
 
     ext = f.suffix.lower()
-    if ext in (".srt", ".m4a", ".mka") and size <= MAX_UPLOAD:
+    if ext in (".srt", ".m4a") and size <= MAX_UPLOAD:
         return await send_one(bot, chat_id, s, f, st, kind="audio" if ext == ".m4a" else "file")
 
     # ---- audio only -------------------------------------------------
@@ -5748,23 +5819,15 @@ async def handle_ask(bot, chat_id, s):
         s.markup = kb(rows_btns)
 
     elif kind == "range":
-        rows_btns = [[InlineKeyboardButton(
-            T(lang, "skip"), callback_data="ans:__skip__")]]
-        s.markup = kb(rows_btns)
+        s.markup = kb([[InlineKeyboardButton(
+            T(lang, "skip"), callback_data="ans:__skip__")]])
 
 
 async def process_parts(bot, chat_id, s, parts, idle):
     for part in parts:
-        # part = ANSI.sub("", part).strip()
-        # if not part:
-        #     print("[DL]", part)   # ← اضافه کن
-        #     # continue
-
         part = ANSI.sub("", part).strip()
         if not part:
             continue
-        if not part.startswith("[download]"):
-            print("[DL]", part, flush=True)
 
         pm = PROGRESS.search(part)
         if pm:
@@ -5920,11 +5983,10 @@ async def pump(bot, chat_id, s):
 # Jobs
 # ---------------------------------------------------------------------
 
-def start_job(bot, chat_id, u, url, hls_tool=""):
+def start_job(bot, chat_id, u, url):
     job_dir = JOBS_DIR / uuid.uuid4().hex[:10]
     job_dir.mkdir(parents=True)
     s = Session(job_dir, u, url)
-    s.hls_tool = hls_tool
     sessions[chat_id] = s
     spawn(run_job(bot, chat_id, s, url))
 
@@ -5946,7 +6008,7 @@ def try_start(bot, chat_id, u):
     return None
 
 
-async def submit(bot, chat_id, u, urls, reply, hls_tool=""):
+async def submit(bot, chat_id, u, urls, reply):
     """Validate links, then start the first one or add to the queue."""
     lang = ulang(u)
     uid = u["uid"]
@@ -5979,7 +6041,7 @@ async def submit(bot, chat_id, u, urls, reply, hls_tool=""):
             await reply(err)
             return
         first, good = good[0], good[1:]
-        start_job(bot, chat_id, u, first, hls_tool)
+        start_job(bot, chat_id, u, first)
     if good:
         qu = queues.setdefault(chat_id, [])
         room = cap - len(qu)
@@ -6022,8 +6084,6 @@ async def run_job(bot, chat_id, s, first_input):
     # playlist / channel picker options for downloader.py
     env["DL_CHANNEL_PROMPT"] = "1" if get_settings(s.uid)["more"] == "on" else "0"
     env["DL_PLAYLIST_MAX"] = str(PLAYLIST_MAX)
-    if getattr(s, "hls_tool", ""):
-        env["DL_HLS_MODE"] = s.hls_tool
     got = False
 
     try:
@@ -6280,11 +6340,8 @@ def start_view(lang):
     rows_ = [[
         InlineKeyboardButton(T(lang, "b_yt"), callback_data="site:yt"),
         InlineKeyboardButton(T(lang, "b_ig"), callback_data="site:ig"),
-        InlineKeyboardButton(T(lang, "b_tt"), callback_data="site:tt"),
     ], [
         InlineKeyboardButton(T(lang, "b_special"), callback_data="special:open"),
-    ], [
-        InlineKeyboardButton(T(lang, "b_adv"), callback_data="adv:open"),
     ], [
         InlineKeyboardButton(T(lang, "b_settings"), callback_data="menu:settings"),
         InlineKeyboardButton(T(lang, "b_files"), callback_data="menu:files"),
@@ -6545,6 +6602,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = await gate(update, context)
     if not u:
         return
+    SITE_MODE.pop(update.effective_chat.id, None)
     text, markup = start_view(ulang(u))
     await update.message.reply_text(text, reply_markup=markup)
 
@@ -6956,16 +7014,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text(T(lang, "send_link"))
         return
 
-    hls_tool = ""
-    if chat_id in HLS_TOOL:
-        tool = HLS_TOOL.pop(chat_id)
-        hosts = [(urlparse(x).hostname or "") for x in urls]
-        if any(("youtube" in h or "youtu.be" in h) for h in hosts):
-            await msg.reply_text(T(lang, "adv_bad"))
-            return
-        hls_tool = tool
-
-    await submit(context.bot, chat_id, u, urls, msg.reply_text, hls_tool)
+    await submit(context.bot, chat_id, u, urls, msg.reply_text)
 
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -7026,7 +7075,6 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await q_.answer()
         SITE_MODE[chat_id] = key
-        HLS_TOOL.pop(chat_id, None)
         if ("site_" + key) in STR:
             await bot.send_message(chat_id, T(lang, "site_" + key))
         return
@@ -7034,31 +7082,6 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "special:open":
         await q_.answer()
         await open_special(bot, chat_id, context, u)
-        return
-
-    if data == "adv:open":
-        await q_.answer()
-        rows_ = [
-            [InlineKeyboardButton(T(lang, "adv_m3u8"), callback_data="adv:t:m3u8"),
-             InlineKeyboardButton(T(lang, "adv_analyze"), callback_data="adv:t:analyze")],
-            [InlineKeyboardButton(T(lang, "adv_quality"), callback_data="adv:t:quality"),
-             InlineKeyboardButton(T(lang, "adv_media"), callback_data="adv:t:subs")],
-            [InlineKeyboardButton(T(lang, "adv_range"), callback_data="adv:t:range"),
-             InlineKeyboardButton(T(lang, "adv_inspect"), callback_data="adv:t:inspect")],
-            [InlineKeyboardButton(T(lang, "close"), callback_data="close")],
-        ]
-        await bot.send_message(chat_id, T(lang, "adv_head"), reply_markup=InlineKeyboardMarkup(rows_))
-        return
-
-    if data.startswith("adv:t:"):
-        tool = data[6:]
-        labels = {"m3u8": "adv_m3u8", "quality": "adv_quality", "analyze": "adv_analyze",
-                  "inspect": "adv_inspect", "subs": "adv_media", "range": "adv_range"}
-        HLS_TOOL[chat_id] = {"m3u8": "", "quality": "", "analyze": "analyze",
-                             "inspect": "analyze", "subs": "subs", "range": "range"}.get(tool, "")
-        await q_.answer()
-        SITE_MODE.pop(chat_id, None)
-        await bot.send_message(chat_id, T(lang, "adv_hint", t=T(lang, labels.get(tool, "adv_m3u8"))))
         return
 
     if data.startswith("adm:"):
