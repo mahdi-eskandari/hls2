@@ -7418,12 +7418,23 @@ def main():
     sync_files()
     setup_ffmpeg()
     linkpanel.init(sys.modules[__name__])
+    linkpanel.init(sys.modules[__name__])
+    import ytplan                          
+    ytplan.init(sys.modules[__name__])    
     print("MongoDB:", MONGO_URI, "| db:", MONGO_DB)
     print("ffmpeg:", FFMPEG or "NOT FOUND (compress/split/audio disabled)")
     print("Downloads folder:", DOWNLOADS_DIR)
     print("Admins:", sorted(ADMINS), "| registration:", REGISTRATION)
 
-    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    builder = (
+        Application.builder().token(BOT_TOKEN).post_init(post_init)
+        .connect_timeout(30).read_timeout(30)
+        .get_updates_connect_timeout(30).get_updates_read_timeout(30)
+    )
+    proxy = os.environ.get("TG_PROXY", "")
+    if proxy:
+        builder = builder.proxy(proxy).get_updates_proxy(proxy)
+    app = builder.build()
     for name, fn in [
         ("start", cmd_start), ("help", cmd_help), ("me", cmd_me),
         ("settings", cmd_settings), ("files", cmd_files), ("history", cmd_history),
@@ -7440,7 +7451,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler((filters.TEXT | filters.FORWARDED) & ~filters.COMMAND, on_text))
     app.add_error_handler(on_error)
-    app.run_polling()
+    app.run_polling(bootstrap_retries=-1)
 
 
 if __name__ == "__main__":
