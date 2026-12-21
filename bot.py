@@ -3591,6 +3591,80 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    
+
 """
 Telegram bot wrapper for downloader.py  (v8 — sizes, default filename, playlist picker)
 
@@ -3657,6 +3731,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from bson import ObjectId
 from pymongo import MongoClient
 from pymongo.errors import DuplicateKeyError
+import linkpanel
 
 from telegram import (
     BotCommand,
@@ -5342,6 +5417,10 @@ async def process_file(bot, chat_id, s, f, st, from_pc=False, action=None):
     if dest is None or s.cancelled:
         return False
 
+    ext = f.suffix.lower()
+    if ext in (".srt", ".m4a", ".mka") and size <= MAX_UPLOAD:
+        return await send_one(bot, chat_id, s, f, st, kind="audio" if ext == ".m4a" else "file")
+
     # ---- audio only -------------------------------------------------
     if action == "audio" or (action is None and st["send_as"] == "audio"):
         a = await extract_audio(bot, chat_id, s, f)
@@ -5676,10 +5755,16 @@ async def handle_ask(bot, chat_id, s):
 
 async def process_parts(bot, chat_id, s, parts, idle):
     for part in parts:
+        # part = ANSI.sub("", part).strip()
+        # if not part:
+        #     print("[DL]", part)   # ← اضافه کن
+        #     # continue
+
         part = ANSI.sub("", part).strip()
         if not part:
-            print("[DL]", part)   # ← اضافه کن
-            # continue
+            continue
+        if not part.startswith("[download]"):
+            print("[DL]", part, flush=True)
 
         pm = PROGRESS.search(part)
         if pm:
@@ -5956,7 +6041,7 @@ async def run_job(bot, chat_id, s, first_input):
         if got and not s.cancelled:
             s.proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-u", "-c",
-                RUNNER.format(base=str(BASE_DIR)),
+                linkpanel.runner(first_input, env, RUNNER.format(base=str(BASE_DIR))),
                 cwd=str(s.dir),
                 env=env,
                 stdin=asyncio.subprocess.PIPE,
@@ -5985,7 +6070,7 @@ async def run_job(bot, chat_id, s, first_input):
                 if not files:
                     await bot.send_message(chat_id, T(lang, "no_file"))
                     add_history(s.uid, s.url, "-", 0, False)
-                st = get_settings(s.uid)
+                st = {**get_settings(s.uid), **linkpanel.overrides(s.url)}
                 for f in files:
                     if s.cancelled:
                         break
@@ -6846,6 +6931,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(chat_id, text2, reply_markup=markup)
         return
 
+    if await linkpanel.on_text(update, context, u, text):
+        return
+
     urls = extract_urls(text)
     s = sessions.get(chat_id)
     if s:
@@ -6927,6 +7015,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     uid = u["uid"]
     lang = ulang(u)
+
+    if await linkpanel.on_button(update, context, u):
+        return
 
     if data.startswith("site:"):
         key = data[5:]
@@ -7303,6 +7394,7 @@ def main():
     migrate_sqlite()
     sync_files()
     setup_ffmpeg()
+    linkpanel.init(sys.modules[__name__])
     print("MongoDB:", MONGO_URI, "| db:", MONGO_DB)
     print("ffmpeg:", FFMPEG or "NOT FOUND (compress/split/audio disabled)")
     print("Downloads folder:", DOWNLOADS_DIR)
