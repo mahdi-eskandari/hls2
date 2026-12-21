@@ -3820,6 +3820,7 @@ Install:  pip install "python-telegram-bot>=20" imageio-ffmpeg pymongo
 """
 
 import asyncio
+import copy
 import hashlib
 import hmac
 import ipaddress
@@ -3828,6 +3829,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -3841,6 +3843,7 @@ from bson import ObjectId
 from pymongo import MongoClient
 from pymongo.errors import DuplicateKeyError
 import linkpanel
+import ytpro
 
 from telegram import (
     BotCommand,
@@ -3959,6 +3962,9 @@ RANGE_PROMPT = re.compile(r"(time range|بازه زمانی)", re.I)
 
 SKIP_SUFFIX = (".part", ".ytdl", ".temp", ".tmp")
 
+RANGE_LEN = re.compile(r"^RangeLen:\s*([\d.]+)$")
+FF_PROGRESS = re.compile(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)(?:.*?speed=\s*([\d.]+)x)?")
+
 RUNNER = (
     "import sys; sys.path.insert(0, {base!r}); "
     "import downloader; downloader.main()"
@@ -4068,6 +4074,9 @@ STR = {
     "btn_compress": ("🗜 فشرده‌سازی تا ۵۰MB", "🗜 Compress to fit 50MB"),
     "btn_split": ("✂️ تقسیم به چند بخش", "✂️ Split into parts"),
     "btn_keep": ("💾 فقط روی PC بماند", "💾 Keep on PC only"),
+    "b_again": ("🔁 دانلود مجدد", "🔁 Download again"),
+    "b_change": ("🎛 تغییر کیفیت", "🎛 Change quality"),
+    "b_cancel_all": ("⏹ لغو کل صف", "⏹ Cancel the whole queue"),
     "bot_error": ("⚠️ خطای ربات: {e}", "⚠️ Bot error: {e}"),
     "outdated": ("لیست قدیمی است؛ دوباره /files بزنید.", "List is outdated, send /files again."),
     "gone": ("فایل دیگر وجود ندارد.", "File no longer exists."),
@@ -4551,12 +4560,40 @@ def check_quota(u):
     return None
 
 
+def panel_spec(url):
+    """Settings of a job that was started from the link panel (or None)."""
+    key = urlparse(url).fragment
+    return linkpanel.JOBS.get(key[4:]) if key.startswith("job=") else None
+
+
+def redo_url(row):
+    """The URL to submit so a history row runs again with the same settings."""
+    if not row.get("spec"):
+        return row["url"].split("#job=")[0]
+    return linkpanel.new_job(copy.deepcopy(row["spec"]))
+
+
+def again_markup(lang, hid, url):
+    if hid is None:
+        return None
+    btns = [InlineKeyboardButton(T(lang, "b_again"), callback_data=f"h:r:{hid}")]
+    if urlparse(url).hostname and ytpro.is_yt(url):
+        btns.append(InlineKeyboardButton(T(lang, "b_change"), callback_data=f"h:p:{hid}"))
+    return InlineKeyboardMarkup([btns])
+
+
 def add_history(uid, url, name, size, ok):
-    HIST.insert_one({"uid": uid, "ts": int(time.time()), "url": url,
-                     "name": name, "size": size, "ok": 1 if ok else 0})
+    doc = {"uid": uid, "ts": int(time.time()), "url": url,
+           "name": name, "size": size, "ok": 1 if ok else 0}
+    spec = panel_spec(url)
+    if spec:
+        # settings are stored, so "download again" survives a restart
+        doc["url"], doc["spec"] = spec["url"], spec
+    hid = HIST.insert_one(doc).inserted_id
     old = list(HIST.find({"uid": uid}, {"_id": 1}).sort("_id", -1).skip(100))
     if old:
         HIST.delete_many({"_id": {"$in": [o["_id"] for o in old]}})
+    return hid
 
 
 # ---- channels -------------------------------------------------------
@@ -4787,6 +4824,7 @@ class Session:
         self.video_title = ""      # "Title [duration]" line
         self.bar = None
         self.bar_size = ""
+        self.range_len = 0         # seconds, for time-range downloads
         # ---- question currently waiting for an answer ----
         self.ask = None
         self.ask_text = ""
@@ -4913,6 +4951,8 @@ def kill_tree(proc):
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
             )
+        elif os.getpgid(proc.pid) == proc.pid:
+            os.killpg(proc.pid, signal.SIGKILL)     # downloader + its ffmpeg children
         else:
             proc.kill()
     except Exception:
@@ -4920,10 +4960,8 @@ def kill_tree(proc):
 
 
 def extract_urls(text):
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    if lines and all(URL_LINE.match(l) for l in lines):
-        return lines
-    return []
+    """Every link in the message, even when it comes with other text."""
+    return ytpro.find_urls(text)
 
 
 def pick_quality(options, pref):
@@ -5633,7 +5671,10 @@ async def update_status(bot, chat_id, s, force=False, done=False):
     now = time.time()
     if not force and now - s.last_log_edit < LOG_EDIT_GAP:
         return
-    markup = None if done else (s.markup or CANCEL_KB)
+    markup = s.markup if done else (s.markup or CANCEL_KB)
+    if not done and markup is CANCEL_KB and queues.get(chat_id):
+        markup = InlineKeyboardMarkup(list(CANCEL_KB.inline_keyboard) + [[
+            InlineKeyboardButton(T(s.lang, "b_cancel_all"), callback_data="cancelall")]])
     key = (text, json.dumps(markup.to_dict(), sort_keys=True) if markup else None)
     if key == s.last_key:
         return
@@ -5829,6 +5870,19 @@ async def process_parts(bot, chat_id, s, parts, idle):
         if not part:
             continue
 
+        rl = RANGE_LEN.match(part)
+        if rl:
+            s.range_len = float(rl.group(1))
+            continue
+
+        # a time-range download is done by ffmpeg, which reports time= and speed=
+        fm = FF_PROGRESS.search(part) if s.range_len else None
+        if fm:
+            sec = int(fm.group(1)) * 3600 + int(fm.group(2)) * 60 + float(fm.group(3))
+            speed = fm.group(4)
+            s.bar = bar_line(min(100.0, 100 * sec / s.range_len), speed=f"{speed}x" if speed else "")
+            continue
+
         pm = PROGRESS.search(part)
         if pm:
             s.bar_size = pm.group(2) or ""
@@ -5898,6 +5952,9 @@ async def process_parts(bot, chat_id, s, parts, idle):
                 if sm:
                     s.sizes[h] = sm.group(1).strip()
             continue
+
+        if panel_spec(s.url):
+            continue        # panel jobs never ask questions (titles must not look like prompts)
 
         if SELECT_PROMPT.match(part):
             s.ask = "select"
@@ -6033,7 +6090,12 @@ async def submit(bot, chat_id, u, urls, reply):
             good.append(url)
     if not good:
         return
-    cap = 50 if u["role"] == "admin" else MAX_QUEUE
+    if u["role"] == "admin":
+        cap = max(50, PLAYLIST_MAX)
+    elif u["role"] == "vip":
+        cap = max(MAX_QUEUE, PLAYLIST_MAX)      # whole playlists must fit
+    else:
+        cap = MAX_QUEUE
 
     if chat_id not in sessions:
         err = try_start(bot, chat_id, u)
@@ -6071,7 +6133,7 @@ async def next_in_queue(bot, chat_id):
             await bot.send_message(chat_id, err)
             continue
         left = len(queues.get(chat_id, []))
-        await bot.send_message(chat_id, T(lang, "next_q", left=left, url=url))
+        await bot.send_message(chat_id, T(lang, "next_q", left=left, url=url.split("#job=")[0]))
         start_job(bot, chat_id, u, url)
         return
 
@@ -6107,6 +6169,7 @@ async def run_job(bot, chat_id, s, first_input):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                start_new_session=(os.name != "nt"),
             )
 
             await feed(s, first_input)
@@ -6127,9 +6190,11 @@ async def run_job(bot, chat_id, s, first_input):
                 else:
                     await update_status(bot, chat_id, s, force=True, done=True)
 
+                hid = None
                 if not files:
-                    await bot.send_message(chat_id, T(lang, "no_file"))
-                    add_history(s.uid, s.url, "-", 0, False)
+                    hid = add_history(s.uid, s.url, "-", 0, False)
+                    await bot.send_message(chat_id, T(lang, "no_file"),
+                                           reply_markup=again_markup(lang, hid, s.url))
                 st = {**get_settings(s.uid), **linkpanel.overrides(s.url)}
                 for f in files:
                     if s.cancelled:
@@ -6137,15 +6202,20 @@ async def run_job(bot, chat_id, s, first_input):
                     fsize = f.stat().st_size
                     fname = f.name
                     ok = await process_file(bot, chat_id, s, f, st)
-                    add_history(s.uid, s.url, fname, fsize, ok)
+                    new_id = add_history(s.uid, s.url, fname, fsize, ok)
+                    if f.suffix.lower() not in (".srt", ".vtt") or hid is None:
+                        hid = new_id
                 if files and not s.cancelled:
-                    await set_stage(bot, chat_id, s, final_text(s), done=True)
+                    row = HIST.find_one({"_id": hid}) if hid else None
+                    await set_stage(bot, chat_id, s, final_text(s), done=True,
+                                    markup=again_markup(lang, hid, row["url"]) if row else None)
 
         if s.cancelled:
             s.ask = None
             await set_stage(bot, chat_id, s, T(lang, "cancelled"), done=True)
     except Exception as e:
-        await bot.send_message(chat_id, T(lang, "bot_error", e=e))
+        print("job failed:", s.url, repr(e))
+        await bot.send_message(chat_id, T(lang, "bot_error", e=ytpro.friendly_error(e)))
     finally:
         if got:
             JOB_SEM.release()
@@ -6296,7 +6366,11 @@ def history_view(u):
     lines = [T(lang, "hist_head") + "\n"]
     btns = []
     for i, h in enumerate(hist, 1):
-        lines.append(f"{i}. {'✅' if h['ok'] else '⚠️'} {h['name']} ({mb(h['size'] or 0)}) • {fmt_time(h['ts'])}")
+        spec = h.get("spec") or {}
+        name = h["name"] if h["name"] != "-" else spec.get("title") or h["url"][:60]
+        extra = "".join(f" • {x}" for x in (spec.get("fmt"), spec.get("h") and f"{spec['h']}p",
+                                             spec.get("range")) if x)
+        lines.append(f"{i}. {'✅' if h['ok'] else '⚠️'} {name} ({mb(h['size'] or 0)}){extra} • {fmt_time(h['ts'])}")
         btns.append(InlineKeyboardButton(f"🔁 {i}", callback_data=f"h:r:{h['_id']}"))
     rows_ = [btns[i:i + 4] for i in range(0, len(btns), 4)]
     rows_.append([
@@ -7091,7 +7165,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await on_admin(q_, context, data.split(":"))
         return
 
-    if data == "cancel":
+    if data in ("cancel", "cancelall"):
+        if data == "cancelall":
+            queues.pop(chat_id, None)
         s = sessions.get(chat_id)
         if not s:
             await q_.answer(T(lang, "nothing"))
@@ -7292,7 +7368,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q_.answer(T(lang, "hist_cleared"))
             await edit(q_, T(lang, "hist_empty"), None)
             return
-        if parts[1] == "r":
+        if parts[1] in ("r", "p"):
             try:
                 row = HIST.find_one({"_id": ObjectId(parts[2]), "uid": uid})
             except Exception:
@@ -7301,7 +7377,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q_.answer(T(lang, "outdated"))
                 return
             await q_.answer()
-            await submit(bot, chat_id, u, [row["url"]],
+            if parts[1] == "p":             # open the panel again to change quality
+                url = row["url"].split("#")[0]
+                if not await check_url(u, url):
+                    spawn(linkpanel.open_link(bot, linkpanel.new_panel(chat_id, uid, url)))
+                return
+            await submit(bot, chat_id, u, [redo_url(row)],
                          lambda t: bot.send_message(chat_id, t))
             return
 

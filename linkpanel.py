@@ -808,12 +808,16 @@ linkpanel.py — پنل ابزارهای هر لینک (یوتیوب، اینس�
 جریان کار: کاربر لینک را می‌فرستد → لینک خوانده می‌شود → پنل تنظیمات نمایش داده می‌شود.
 """
 import asyncio
+import copy
+import io
 import json
 import os
 import uuid
 from urllib.parse import parse_qs, urlparse
 
 from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+
+import ytpro
 
 B = None          # ماژول بات
 PANELS = {}       # pid -> panel
@@ -873,6 +877,8 @@ def ydl_base(url):
         profiles = d._find_youtube_profile()
         opts.update({"cookiesfrombrowser": ("firefox", profiles[0])} if profiles
                     else d._cookie_file_only("youtube"))
+        # یوتیوب بدون یک موتور JavaScript بخشی از فرمت‌ها را نمی‌دهد
+        opts["js_runtimes"] = {"deno": {}, "node": {}}
     else:
         for site in ("instagram", "pornhub"):
             if site in host:
@@ -880,12 +886,13 @@ def ydl_base(url):
     return opts
 
 
-def extract(url, flat=False):
+def extract(url, flat=False, start=1):
     d = engine()
     opts = ydl_base(url)
     if flat:
+        size = list_size()
         opts.update(noplaylist=False, extract_flat="in_playlist",
-                    playlistend=int(os.environ.get("PLAYLIST_MAX", "50")))
+                    playliststart=start, playlistend=start + size - 1)
     try:
         with d.yt_dlp.YoutubeDL(opts) as y:
             return y.extract_info(url, download=False)
@@ -895,6 +902,10 @@ def extract(url, flat=False):
         opts.pop("cookiesfrombrowser", None)
         with d.yt_dlp.YoutubeDL(opts) as y:
             return y.extract_info(url, download=False)
+
+
+def list_size():
+    return max(2, int(os.environ.get("PLAYLIST_MAX", "50")))
 
 
 def _work_site(spec):
@@ -1051,7 +1062,11 @@ def probe_site(p):
         chapters=[(f"{c.get('title', '')[:40]} [{d._fmt_dur(c.get('start_time'))}]",
                    c["start_time"], c["end_time"]) for c in info.get("chapters") or []],
         channel=info.get("channel_url"),
+        duration=info.get("duration"), meta=ytpro.metadata(info),
+        fmts=ytpro.compact_formats(info), thumbs=ytpro.thumb_candidates(info),
         can_list=bool(info.get("channel_url") and "youtu" in p["url"]))
+    p["msubs"], p["asubs"] = ytpro.sub_langs(info)
+    p["alangs"] = ytpro.audio_langs(p["fmts"])
 
 
 async def open_link(bot, p):
@@ -1061,7 +1076,9 @@ async def open_link(bot, p):
         await asyncio.to_thread(probe_site, p)
     except Exception as e:
         keys = [[b(p, "⬇️ دانلود عادی", "plain")]]
-        await wait.edit_text("⚠️ لینک خوانده نشد:\n" + str(e)[:200], reply_markup=Markup(keys))
+        print("probe failed:", p["url"], str(e)[:300])
+        await wait.edit_text("⚠️ لینک خوانده نشد.\n" + ytpro.friendly_error(e),
+                             reply_markup=Markup(keys))
         return False
     await wait.delete()
     await post(bot, p)
@@ -1074,13 +1091,27 @@ def list_view(p):
     items, page = p["items"], p["page"]
     r = []
     for i in range(page * PAGE, min(len(items), (page + 1) * PAGE)):
-        r.append([b(p, items[i].get("title") or "?", "item", i),
+        dur = items[i].get("duration")
+        tail = f" [{engine()._fmt_dur(dur)}]" if dur else ""
+        r.append([b(p, f"{i + 1}. {(items[i].get('title') or '?')[:40]}{tail}", "item", i),
                   b(p, "✅" if i in p["sel"] else "⬜", "tick", i)])
     pages = (len(items) - 1) // PAGE + 1
     r.append([b(p, "◀️", "page", max(0, page - 1)), b(p, f"{page + 1}/{pages}", "page", page),
               b(p, "▶️", "page", min(pages - 1, page + 1))])
-    r.append([b(p, f"⬇️ انتخاب‌شده‌ها ({len(p['sel'])})", "multi"), b(p, "✖️ بستن", "close")])
+    r.append([b(p, "✅ انتخاب همه", "selall"), b(p, "⬜ هیچ‌کدام", "selnone")])
+    if p.get("more"):
+        r.append([b(p, f"➕ بارگذاری {list_size()} مورد بعدی", "more")])
+    r.append([b(p, f"⬇️ انتخاب‌شده‌ها ({len(p['sel'])})", "multi"),
+              b(p, f"⬇️ دانلود همه ({len(items)})", "dlall")])
+    r.append([b(p, "✖️ بستن", "close")])
     return Markup(r)
+
+
+def quality_keys(p):
+    keys = [[b(p, x, "all", h) for x, h in
+             (("⭐ بهترین", 0), ("1080p", 1080), ("720p", 720), ("480p", 480))],
+            [b(p, "🎵 فقط صدا (MP3)", "all", "audio")]]
+    return Markup(keys)
 
 
 def video_url(entry):
@@ -1088,38 +1119,103 @@ def video_url(entry):
     return u if u.startswith("http") else "https://www.youtube.com/watch?v=" + entry["id"]
 
 
+def _entries(info):
+    return [e for e in info.get("entries") or []
+            if e and e.get("title") not in ("[Private video]", "[Deleted video]")]
+
+
 async def open_list(bot, p):
     lst = (parse_qs(urlparse(p["url"]).query).get("list") or [""])[0]
     if lst and not lst.startswith(("RD", "UL")):
         target = "https://www.youtube.com/playlist?list=" + lst
     elif p.get("channel"):
-        target = p["channel"].rstrip("/") + "/videos"
-    else:
+        target = ytpro.channel_target(p["channel"])
+    elif urlparse(p["url"]).path.startswith("/playlist"):
         target = p["url"]
+    else:
+        target = ytpro.channel_target(p["url"])
+    wait = await bot.send_message(p["chat"], "🔎 در حال خواندن لیست…")
     try:
         info = await asyncio.to_thread(extract, target, True)
-        items = [e for e in info.get("entries") or [] if e]
+        items = _entries(info)
         if not items:
             raise ValueError("empty list")
     except Exception as e:
-        await bot.send_message(p["chat"], "⚠️ لیست خوانده نشد: " + str(e)[:200])
+        print("list failed:", target, str(e)[:300])
+        await wait.edit_text("⚠️ لیست خوانده نشد.\n" + ytpro.friendly_error(e))
         return
-    p.update(items=items, page=0, sel=set())
-    await bot.send_message(p["chat"], f"📂 {info.get('title', 'Playlist')[:100]}\n"
-                           "روی عنوان بزن تا جزئیات و ابزارها بیاید؛ با ⬜ چندتا انتخاب کن.",
+    p.update(items=items, page=0, sel=set(), list_url=target, fetched=list_size(),
+             more=len(info.get("entries") or []) >= list_size())
+    await wait.delete()
+    await bot.send_message(p["chat"], f"📂 {(info.get('title') or 'Playlist')[:100]}\n"
+                           "روی عنوان بزن تا پنل همان ویدیو بیاید؛ با ⬜ چندتا انتخاب کن.",
                            reply_markup=list_view(p))
+
+
+async def load_more(q, p):
+    try:
+        info = await asyncio.to_thread(extract, p["list_url"], True, p["fetched"] + 1)
+    except Exception as e:
+        print("load more failed:", str(e)[:300])
+        p["more"] = True
+        return
+    p["items"] += _entries(info)
+    p["fetched"] += list_size()
+    p["more"] = len(info.get("entries") or []) >= list_size()
+    try:
+        await q.edit_message_reply_markup(list_view(p))
+    except Exception:
+        pass
 
 
 # ------------------------------- دانلود --------------------------------
 
-async def start(bot, p, u, url, title):
+def new_job(spec):
     key = uuid.uuid4().hex[:8]
-    JOBS[key] = {**p["opt"], "kind": "site", "url": url, "title": title, "mode": "download"}
+    JOBS[key] = spec
+    return spec["url"].split("#")[0] + "#job=" + key
 
+
+def can_batch(uid):
+    """ytplan این را برای کاربران رایگان محدود می‌کند."""
+    return True
+
+
+async def submit_many(bot, chat_id, u, specs):
     async def reply(text):
-        await bot.send_message(p["chat"], text)
+        await bot.send_message(chat_id, text)
 
-    await B.submit(bot, p["chat"], u, [url.split("#")[0] + "#job=" + key], reply)
+    await B.submit(bot, chat_id, u, [new_job(s) for s in specs], reply)
+
+
+def make_spec(opt, url, title):
+    # کپی عمیق: worker تنظیمات ارسال را تغییر می‌دهد و نباید روی پنل اثر بگذارد
+    return {**copy.deepcopy(opt), "kind": "site", "url": url, "title": title, "mode": "download"}
+
+
+async def start(bot, p, u, url, title):
+    await submit_many(bot, p["chat"], u, [make_spec(p["opt"], url, title)])
+
+
+async def send_thumb(bot, p):
+    got = await asyncio.to_thread(ytpro.fetch_thumb, p.get("thumbs") or [])
+    if got:
+        data, ext = got
+        name = (ytpro.clean_filename(p["title"], 120) or "thumbnail") + "." + ext
+        await bot.send_document(p["chat"], io.BytesIO(data), filename=name)
+        return
+    try:
+        await bot.send_document(p["chat"], p["thumb"])
+    except Exception:
+        await bot.send_message(p["chat"], p["thumb"])
+
+
+async def send_meta(bot, p):
+    d, meta = engine(), p["meta"]
+    name = ytpro.clean_filename(p["title"], 100) or "video"
+    text = ytpro.meta_text(meta, d._fmt_dur)
+    await bot.send_document(p["chat"], io.BytesIO(text.encode("utf-8")), filename=name + ".txt")
+    await bot.send_document(p["chat"], io.BytesIO(ytpro.meta_json(meta)), filename=name + ".json")
 
 
 # ------------------------------- ورودی‌ها ------------------------------
@@ -1163,20 +1259,36 @@ async def on_button(update, context, u):
         o["range"] = f"{a}-{z}"
         await render(q, p)
     elif cmd == "ask":
-        WAIT[chat_id] = (pid, "range")
-        await bot.send_message(chat_id, "بازه را بفرست، مثلاً 1:00-2:30")
+        what = args[0] if args else "range"
+        WAIT[chat_id] = (pid, what)
+        await bot.send_message(chat_id, "نام دلخواه فایل را بفرست (بدون پسوند):" if what == "name"
+                               else "بازه را بفرست، مثلاً 2:00-5:00")
     elif cmd == "thumb":
-        try:
-            await bot.send_document(chat_id, p["thumb"])
-        except Exception:
-            await bot.send_message(chat_id, p["thumb"])
+        B.spawn(send_thumb(bot, p))
+    elif cmd == "meta":
+        B.spawn(send_meta(bot, p))
+    elif cmd == "sublang":
+        o["sub"], o["subauto"] = args[1], args[0] == "a"
+        await render(q, p)
+    elif cmd == "nosub":
+        for k in ("sub", "subauto", "subonly"):
+            o.pop(k, None)
+        await render(q, p)
+    elif cmd in ("subonly", "precise"):
+        o[cmd] = not o.get(cmd)
+        await render(q, p)
     elif cmd == "list":
         B.spawn(open_list(bot, p))
-    elif cmd in ("page", "tick"):
+    elif cmd == "more":
+        p["more"] = False           # جلوی دوبار زدن
+        B.spawn(load_more(q, p))
+    elif cmd in ("page", "tick", "selall", "selnone"):
         if cmd == "page":
             p["page"] = int(args[0])
-        else:
+        elif cmd == "tick":
             p["sel"] ^= {int(args[0])}
+        else:
+            p["sel"] = set(range(len(p["items"]))) if cmd == "selall" else set()
         try:
             await q.edit_message_reply_markup(list_view(p))
         except Exception:
@@ -1185,24 +1297,34 @@ async def on_button(update, context, u):
         url = video_url(p["items"][int(args[0])])
         if not await B.check_url(u, url):
             B.spawn(open_link(bot, new_panel(chat_id, u["uid"], url)))
-    elif cmd == "multi":
+    elif cmd in ("multi", "dlall"):
+        if cmd == "dlall":
+            p["sel"] = set(range(len(p["items"])))
         if not p["sel"]:
             await bot.send_message(chat_id, "حداقل یک ویدیو را انتخاب کن.")
             return True
-        keys = [[b(p, x, "all", h) for x, h in (("⭐ بهترین", 0), ("720p", 720), ("480p", 480))],
-                [b(p, "🎵 فقط صدا", "all", "audio")]]
-        await bot.send_message(chat_id, "با چه کیفیتی؟", reply_markup=Markup(keys))
+        await bot.send_message(chat_id, f"{len(p['sel'])} ویدیو. با چه کیفیتی؟",
+                               reply_markup=quality_keys(p))
     elif cmd == "all":
-        o.clear()
-        o.update(send={})
+        opt = {"send": {}}
         if args[0] == "audio":
-            o["audio_only"] = True
+            opt["fmt"] = "mp3"
         elif args[0] != "0":
-            o["h"] = int(args[0])
-        for i in sorted(p["sel"]):
-            e = p["items"][i]
-            if not await B.check_url(u, video_url(e)):
-                await start(bot, p, u, video_url(e), e.get("title") or "video")
+            opt["h"] = int(args[0])
+        if p.get("batch"):                      # چند لینک
+            entries = [(x, "") for x in p["batch"]]
+        else:                                   # پلی‌لیست / کانال
+            entries = [(video_url(e), e.get("title") or "video")
+                       for i, e in enumerate(p["items"]) if i in p["sel"]]
+        specs = []
+        for url, title in entries:
+            if not await B.check_url(u, url):
+                specs.append(make_spec(opt, url, title))
+        try:
+            await q.message.delete()            # جلوی شروع دوباره با دوبار زدن
+        except Exception:
+            pass
+        await submit_many(bot, chat_id, u, specs)
     elif cmd == "plain":
         async def reply(text):
             await bot.send_message(chat_id, text)
@@ -1224,20 +1346,44 @@ async def on_text(update, context, u, text):
         target = PANELS.get(pid)
         if not target:
             return False
-        try:
-            a, z = engine()._parse_time_range(text)
-            if not 0 <= a < z:
-                raise ValueError
-        except ValueError:
+        value = text.strip()
+        if what == "name":
+            value = ytpro.clean_filename(value)
+            error = None if value else "❌ این نام قابل استفاده نیست؛ نام دیگری بفرست."
+        else:
+            error = None
+            try:
+                a, z = engine()._parse_time_range(text)
+                total = target.get("duration")
+                if not 0 <= a < z or (total and a >= total):
+                    raise ValueError
+            except (ValueError, TypeError):
+                error = "❌ بازه نادرست است. مثال: 2:00-5:00 (باید داخل مدت ویدیو باشد)"
+        if error:
             WAIT[chat_id] = (pid, what)
-            await bot.send_message(chat_id, "❌ فرمت درست: 1:00-2:30")
+            await bot.send_message(chat_id, error)
             return True
-        target["opt"][what] = text.strip()
+        target["opt"][what] = value
         await post(bot, target)
         return True
 
+    # اگر کنار لینک‌ها لینک تبلیغاتی و نامربوط هم بود، فقط پشتیبانی‌شده‌ها
+    supported = [x for x in urls if B.is_supported((urlparse(x).hostname or "").lower())]
+    urls = supported or urls
+
+    if len(urls) > 1 and can_batch(u["uid"]) and all(
+            ytpro.is_yt(x) and not ytpro.is_list_url(x) for x in urls):
+        p = new_panel(chat_id, u["uid"], urls[0])
+        p["batch"] = urls[:list_size()]
+        await update.message.reply_text(f"🔗 {len(p['batch'])} لینک دریافت شد. با چه کیفیتی؟",
+                                        reply_markup=quality_keys(p))
+        return True
+
     if len(urls) != 1:
-        return False            # متن معمولی یا چند لینک → رفتار قبلی بات
+        if urls and supported:
+            await B.submit(bot, chat_id, u, urls, update.message.reply_text)
+            return True
+        return False            # متن معمولی → رفتار قبلی بات
     WAIT.pop(chat_id, None)
     url = urls[0].split("#")[0]
     host = (urlparse(url).hostname or "").lower()
@@ -1249,5 +1395,5 @@ async def on_text(update, context, u, text):
         return True
 
     p = new_panel(chat_id, u["uid"], url)
-    B.spawn(open_link(bot, p))
+    B.spawn(open_list(bot, p) if ytpro.is_list_url(url) else open_link(bot, p))
     return True

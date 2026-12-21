@@ -6,9 +6,11 @@ VIP = نقش vip یا admin (از /admin).
 import json
 import os
 import uuid
+from pathlib import Path
 from urllib.parse import urlparse
 
 import linkpanel as LP
+import ytpro
 
 B = None
 FREE_DAILY = int(os.environ.get("YT_FREE_DAILY", "3"))
@@ -20,7 +22,8 @@ FORMATS = {
     "mp3": "🎵 MP3", "m4a": "🎵 M4A", "opus": "🎵 OPUS",
 }
 AUDIO = ("mp3", "m4a", "opus")
-BITRATES = ("128", "192", "320")
+MP3_RATES = ("64", "128", "192", "256", "320")
+SUB_PAGE = 12
 VIP_MSG = "🔒 این قابلیت مخصوص کاربران VIP است. برای ارتقا: /support"
 
 _orig = {}
@@ -28,13 +31,8 @@ _orig = {}
 
 # ------------------------------ کمکی‌ها ------------------------------
 
-def is_yt(url):
-    h = (urlparse(url).hostname or "").lower()
-    return any(h == d or h.endswith("." + d) for d in ("youtube.com", "youtu.be"))
-
-
-def is_list(url):
-    return urlparse(url).path.startswith(("/playlist", "/@", "/channel/", "/c/", "/user/"))
+is_yt = ytpro.is_yt
+is_list = ytpro.is_list_url
 
 
 def is_vip(uid):
@@ -63,19 +61,27 @@ def head(p):
                   f"دانلود باقی‌مانده امروز: {left} از {FREE_DAILY}"]
         return "\n".join(lines)[:900]
     fmt = o.get("fmt", "mp4")
-    lines.append("فرمت: " + FORMATS[fmt])
-    if fmt == "mp3":
-        lines.append(f"بیت‌ریت: {o.get('abr', '192')}kbps")
-    if fmt not in AUDIO:
-        heights = p.get("heights") or []
-        size = dict(heights).get(o.get("h")) if o.get("h") else (heights[0][1] if heights else None)
-        lines.append("کیفیت: " + (f"{o['h']}p" if o.get("h") else "بالاترین"))
-        if size and size != "?":
-            lines.append(f"حجم تقریبی: {size}")
+    if o.get("subonly"):
+        lines.append("خروجی: 📝 فقط فایل زیرنویس")
+    else:
+        lines.append("فرمت: " + FORMATS[fmt])
+        if fmt == "mp3":
+            lines.append(f"بیت‌ریت: {o.get('abr', '192')}kbps")
+        elif fmt in AUDIO:
+            lines.append("کیفیت صدا: " + ("کم‌حجم" if o.get("aq") == "low" else "بالاترین"))
+        if fmt not in AUDIO:
+            lines.append("کیفیت: " + (f"{o['h']}p" if o.get("h") else "بالاترین"))
+        if o.get("alang") and fmt != "vonly":
+            lines.append(f"🌍 صدا: {o['alang']}")
+        size = ytpro.estimate(p.get("fmts") or [], p.get("duration"), o)
+        if size:
+            lines.append("حجم تقریبی: " + LP.engine()._fmt_size(size))
     if o.get("range"):
-        lines.append("⏱ " + o["range"])
+        lines.append("⏱ " + o["range"] + (" (برش دقیق)" if o.get("precise") else ""))
     if o.get("sub"):
-        lines.append(f"💬 زیرنویس: {o['sub']}")
+        lines.append(f"💬 زیرنویس: {o['sub']}" + (" (خودکار)" if o.get("subauto") else ""))
+    if o.get("name"):
+        lines.append("✏️ نام فایل: " + o["name"][:80])
     return "\n".join(lines)[:900]
 
 
@@ -86,8 +92,11 @@ def main_menu(p):
     if is_vip(p["uid"]):
         btns = [b(p, "🎛 کیفیت", "m", "q"), b(p, "🎞 فرمت / صدا", "m", "fmt"),
                 b(p, "⏱ برش", "m", "cut"), b(p, "💬 زیرنویس", "m", "sub")]
+        if p.get("alangs"):
+            btns.append(b(p, "🌍 ترک صدا", "m", "alang"))
         if p.get("chapters"):
-            btns.append(b(p, "📑 بخش‌ها", "m", "ch"))
+            btns.append(b(p, "📑 فصل‌ها", "m", "ch"))
+        btns += [b(p, "✏️ نام فایل", "ask", "name"), b(p, "ℹ️ اطلاعات", "m", "info")]
         if p.get("can_list"):
             btns.append(b(p, "📂 پلی‌لیست / کانال", "list"))
     else:
@@ -118,9 +127,59 @@ def sub_menu(p, name):
     if name == "fmt":
         fmt = o.get("fmt", "mp4")
         rows = LP.rows([b(p, mark(fmt == k, v), "set", "fmt", k) for k, v in FORMATS.items()], 3)
-        rows.append([b(p, mark(fmt == "mp3" and o.get("abr", "192") == x, f"MP3 {x}k"),
-                       "set", "abr", x) for x in BITRATES])
-        return "فرمت خروجی (بیت‌ریت فقط برای MP3):", rows + [back]
+        if fmt in ("m4a", "opus"):
+            rows.append([b(p, mark(not o.get("aq"), "⭐ بالاترین کیفیت"), "set", "aq", 0),
+                         b(p, mark(o.get("aq") == "low", "🪶 کم‌حجم"), "set", "aq", "low")])
+        rows += LP.rows([b(p, mark(fmt == "mp3" and o.get("abr", "192") == x, f"MP3 {x}k"),
+                           "set", "abr", x) for x in MP3_RATES], 3)
+        return "فرمت خروجی و کیفیت صدا:", rows + [back]
+    if name == "cut":
+        rows = [[b(p, "✏️ وارد کردن زمان", "ask", "range")],
+                [b(p, mark(o.get("precise"), "🎯 برش دقیق (کندتر)"), "precise")],
+                [b(p, "🗑 کل ویدیو", "set", "range", 0)]]
+        return "بازه‌ی برش:", rows + [back]
+    if name == "sub" or name.startswith("sub_"):
+        page = int(name[4:]) if name.startswith("sub_") else 0
+        tracks = [("m", c) for c in p.get("msubs") or []] + [("a", c) for c in p.get("asubs") or []]
+        if not tracks:
+            return "این ویدیو هیچ زیرنویسی ندارد.", [back]
+        rows = LP.rows([b(p, mark(o.get("sub") == c and bool(o.get("subauto")) == (k == "a"),
+                                  ("🤖 " if k == "a" else "📝 ") + c), "sublang", k, c)
+                        for k, c in tracks[page * SUB_PAGE:(page + 1) * SUB_PAGE]], 3)
+        pages = (len(tracks) - 1) // SUB_PAGE + 1
+        if pages > 1:
+            rows.append([b(p, "◀️", "m", f"sub_{max(0, page - 1)}"),
+                         b(p, f"{page + 1}/{pages}", "m", f"sub_{page}"),
+                         b(p, "▶️", "m", f"sub_{min(pages - 1, page + 1)}")])
+        rows.append([b(p, mark(o.get("subonly"), "📄 فقط زیرنویس (بدون ویدیو)"), "subonly")])
+        rows.append([b(p, "🚫 بدون زیرنویس", "nosub")])
+        return "📝 زیرنویس سازنده • 🤖 زیرنویس خودکار", rows + [back]
+    if name == "alang":
+        rows = [[b(p, mark(not o.get("alang"), "⭐ پیش‌فرض"), "set", "alang", 0)]]
+        rows += LP.rows([b(p, mark(o.get("alang") == c, c), "set", "alang", c)
+                         for c in p.get("alangs", [])[:30]], 3)
+        return "ترک صدا:", rows + [back]
+    if name == "ch" or name.startswith("ch_"):
+        page = int(name[3:]) if name.startswith("ch_") else 0
+        ch = p.get("chapters") or []
+        rows = [[b(p, ch[i][0], "chap", i)] for i in range(page * 10, min(len(ch), page * 10 + 10))]
+        pages = max(1, (len(ch) - 1) // 10 + 1)
+        if pages > 1:
+            rows.append([b(p, "◀️", "m", f"ch_{max(0, page - 1)}"),
+                         b(p, f"{page + 1}/{pages}", "m", f"ch_{page}"),
+                         b(p, "▶️", "m", f"ch_{min(pages - 1, page + 1)}")])
+        rows.append([b(p, "📋 لیست کامل فصل‌ها", "m", "chlist")])
+        return "کدام فصل دانلود شود؟", rows + [back]
+    if name == "chlist":
+        text = ytpro.chapters_text(p["meta"], LP.engine()._fmt_dur)
+        if len(text) > 700:
+            text = text[:700] + "…\n(نسخه‌ی کامل در «اطلاعات»)"
+        return text, [back]
+    if name == "info":
+        return "اطلاعات ویدیو:", [[b(p, "📊 فرمت‌های موجود", "m", "formats")],
+                                 [b(p, "📄 دریافت متادیتا (TXT + JSON)", "meta")], back]
+    if name == "formats":
+        return ytpro.formats_report(p.get("fmts") or [], LP.engine()._fmt_size)[:800], [back]
     return _orig["sub_menu"](p, name)
 
 
@@ -136,11 +195,10 @@ async def on_button(update, context, u):
     vip = is_vip(u["uid"])
 
     if not vip:
-        locked = cmd in ("vip", "audio", "set", "ask", "chap", "list",
-                         "item", "tick", "page", "multi", "all")
-        if cmd == "m" and args[0] in ("cut", "sub", "ch", "fmt"):
-            locked = True
-        if locked:
+        # فهرست مجاز (نه فهرست ممنوع)، تا دکمه‌ی جدیدی ناخواسته رایگان نشود
+        allowed = cmd in ("go", "close", "thumb", "send", "plain") or (
+            cmd == "m" and (args[0] in ("main", "q", "send") or args[0].startswith("s_")))
+        if not allowed:
             await q.answer(VIP_MSG, show_alert=True)
             return True
         if cmd == "thumb":
@@ -153,6 +211,13 @@ async def on_button(update, context, u):
     if cmd == "set" and args[0] == "abr":
         p["opt"]["fmt"] = "mp3"
     return await _orig["on_button"](update, context, u)
+
+
+async def open_list(bot, p):
+    if not is_vip(p["uid"]):
+        await bot.send_message(p["chat"], VIP_MSG)
+        return
+    await _orig["open_list"](bot, p)
 
 
 # ------------------------- کنترل همه‌ی مسیرها -------------------------
@@ -191,7 +256,7 @@ def add_history(uid, url, name, size, ok):
     # فقط دانلود موفق از سهمیه رایگان کم می‌شود
     if ok and is_yt(url) and not is_vip(uid):
         count("dl", uid)
-    _orig["add_history"](uid, url, name, size, ok)
+    return _orig["add_history"](uid, url, name, size, ok)
 
 
 async def process_file(bot, chat_id, s, f, st, **kw):
@@ -212,7 +277,9 @@ def runner(url, env, default_code):
 
     fmt = spec.get("fmt", "mp4")
     send = spec.setdefault("send", {})
-    if fmt in AUDIO:
+    if spec.get("subonly") and not spec.get("free"):
+        send.update(send_as="file", compress="off")
+    elif fmt in AUDIO:
         send.update(send_as="file", compress="off", toolarge="split")
     elif fmt in ("webm", "vonly"):
         send.update(compress="off")
@@ -232,33 +299,53 @@ def build_opts(spec):
     fmt = "mp4" if free else spec.get("fmt", "mp4")
     h = None if free else spec.get("h")
     lim = f"[height<={h}]" if h else ""
-    o = {"quiet": False, "outtmpl": "%(title).80s.%(ext)s",
+    name = None if free else ytpro.clean_filename(spec.get("name"))
+    o = {"quiet": False,
+         "outtmpl": (name.replace("%", "%%") if name else "%(title).80s") + ".%(ext)s",
          "fragment_retries": 10, "concurrent_fragment_downloads": 4}
 
+    lang = None if free else spec.get("alang")
+    al = f"[language={lang}]" if lang and ytpro.LANG_RE.match(lang) else ""
+
     if fmt in AUDIO:
-        o["format"] = {"m4a": "ba[ext=m4a]/ba/b", "opus": "ba[acodec^=opus]/ba/b",
-                       "mp3": "ba/b"}[fmt]
+        pick = "wa" if spec.get("aq") == "low" else "ba"
+        o["format"] = {"m4a": f"{pick}[ext=m4a]{al}/{pick}{al}/b{al}",
+                       "opus": f"{pick}[acodec^=opus]{al}/{pick}{al}/b{al}",
+                       "mp3": f"ba{al}/b{al}"}[fmt]
         pp = {"key": "FFmpegExtractAudio", "preferredcodec": fmt}
         if fmt == "mp3":
             pp["preferredquality"] = spec.get("abr", "192")
         o["postprocessors"] = [pp]
     elif fmt == "webm":
-        o["format"] = f"bv*[ext=webm]{lim}+ba[ext=webm]/b[ext=webm]{lim}"
+        o["format"] = f"bv*[ext=webm]{lim}+ba[ext=webm]{al}/b[ext=webm]{lim}{al}"
+        if al:
+            o["format"] = f"bv[ext=webm]{lim}+ba[ext=webm]{al}/b[ext=webm]{lim}{al}"
         o["merge_output_format"] = "webm"
     elif fmt == "vonly":
         o["format"] = f"bv{lim}"
         o["format_sort"] = ["res", "fps", "vcodec:h264"]
     else:
-        o["format"] = f"bv*{lim}+ba/b{lim}"
+        # با ترک صدای انتخابی، تصویرِ بدون صدا (bv) تا صدای دیگری قاطی نشود
+        o["format"] = f"bv{lim}+ba{al}/b{lim}{al}" if al else f"bv*{lim}+ba/b{lim}"
         o["merge_output_format"] = "mp4"
         # res:360 بعد کوچک‌تر تصویر را می‌سنجد، پس برای Shorts هم درست است
         res = f"res:{FREE_HEIGHT}" if free else "res"
         o["format_sort"] = [res, "fps", "vcodec:h264", "acodec:aac"]
 
-    if not free and spec.get("sub"):
-        o.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=[spec["sub"]])
+    if free:
+        return o
+    if spec.get("sub"):
+        auto = spec.get("subauto")
+        o.update(writesubtitles=not auto, writeautomaticsub=bool(auto),
+                 subtitleslangs=[spec["sub"]])
         o.setdefault("postprocessors", []).append(
             {"key": "FFmpegSubtitlesConvertor", "format": "srt", "when": "before_dl"})
+    if spec.get("subonly"):
+        o["skip_download"] = True
+        o.pop("format", None)
+        o["ignore_no_formats_error"] = True
+        o["postprocessors"] = [x for x in o.get("postprocessors", [])
+                               if x["key"] != "FFmpegExtractAudio"]
     return o
 
 
@@ -268,27 +355,41 @@ def worker():
         d = LP.engine()
         opts = LP.ydl_base(spec["url"])
         opts.update(build_opts(spec))
+        span = None
         if not spec.get("free") and spec.get("range"):
             a, z = d._parse_time_range(spec["range"])
-            opts["download_ranges"] = d.yt_dlp.utils.download_range_func(None, [(a, z)])
+            span = (a, z)
+            if not spec.get("subonly"):
+                # yt-dlp با ffmpeg فقط همین بازه را از سرور می‌گیرد
+                opts["download_ranges"] = d.yt_dlp.utils.download_range_func(None, [(a, z)])
+                opts["force_keyframes_at_cuts"] = bool(spec.get("precise"))
         d._locate_ffmpeg(opts)
         if spec.get("title"):
             print(f"Video: {spec['title']}", flush=True)
+        if span:
+            print(f"RangeLen: {span[1] - span[0]}", flush=True)
         with d.yt_dlp.YoutubeDL(opts) as y:
             info = y.extract_info(spec["url"], download=True)
-        if spec.get("fmt") not in AUDIO and info.get("width"):
+        if span:
+            for srt in Path.cwd().glob("*.srt"):
+                ytpro.trim_srt(srt, *span)
+        if spec.get("sub") and not spec.get("free"):
+            if not any(Path.cwd().glob("*.srt")) and not any(Path.cwd().glob("*.vtt")):
+                print("Note: زیرنویس انتخاب‌شده در دسترس نیست.", flush=True)
+        if not spec.get("subonly") and spec.get("fmt") not in AUDIO and info.get("width"):
             print(f"Note: رزولوشن خروجی: {info['width']}x{info['height']}", flush=True)
     except Exception as e:
-        print("Note: خطا: " + " ".join(str(e).split())[:110])
+        print("Note: " + ytpro.friendly_error(e), flush=True)
         raise
 
 
 def init(bot_module):
     global B
     B = bot_module
-    for name in ("head", "main_menu", "sub_menu", "on_button", "runner"):
+    for name in ("head", "main_menu", "sub_menu", "on_button", "runner", "open_list"):
         _orig[name] = getattr(LP, name)
         setattr(LP, name, globals()[name])
+    LP.can_batch = is_vip
     for name in ("submit", "add_history", "process_file"):
         _orig[name] = getattr(B, name)
         setattr(B, name, globals()[name])
