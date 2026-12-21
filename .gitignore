@@ -1,3 +1,10 @@
-youtube_cookies.txt
+downloads/
+ffmpeg.exe
+ffmpeg_bin/
+__pycache__/
+node_modules/
 instagram_cookies.txt
+youtube_cookies.txt
 run.sh
+bot.py.bak
+*.mp4
