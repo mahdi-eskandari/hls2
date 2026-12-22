@@ -7507,6 +7507,8 @@ def main():
     vip.init(sys.modules[__name__])
     import extras
     extras.init(sys.modules[__name__])
+    import guard
+    guard.init(sys.modules[__name__])
     print("MongoDB:", MONGO_URI, "| db:", MONGO_DB)
     print("ffmpeg:", FFMPEG or "NOT FOUND (compress/split/audio disabled)")
     print("Downloads folder:", DOWNLOADS_DIR)
