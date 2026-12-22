@@ -7505,6 +7505,8 @@ def main():
     import insta, vip
     insta.init(sys.modules[__name__])
     vip.init(sys.modules[__name__])
+    import extras
+    extras.init(sys.modules[__name__])
     print("MongoDB:", MONGO_URI, "| db:", MONGO_DB)
     print("ffmpeg:", FFMPEG or "NOT FOUND (compress/split/audio disabled)")
     print("Downloads folder:", DOWNLOADS_DIR)
@@ -7536,6 +7538,7 @@ def main():
     app.add_handler(MessageHandler((filters.TEXT | filters.FORWARDED) & ~filters.COMMAND, on_text))
     app.add_error_handler(on_error)
     vip.register(app)
+    extras.register(app)
     app.run_polling(bootstrap_retries=-1)
 
 
