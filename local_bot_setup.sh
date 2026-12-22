@@ -3,47 +3,44 @@ set -euo pipefail
 
 BOT_DIR="$HOME/bot"
 API_HOME="$HOME/tgbotapi"
-API_DATA="$HOME/tg-api-data"
-API_TMP="$HOME/tg-api-tmp"
 
-echo "=== 1/6 Check existing files and binary (no root needed) ==="
+echo "=== 1/6 Verify binary loader, musl libs and bot venv ==="
 [ -f "$BOT_DIR/bot.py" ] || { echo "ERROR: $BOT_DIR/bot.py not found"; exit 1; }
-BIN=$(find "$API_HOME" -maxdepth 6 -type f -name 'telegram-bot-api' 2>/dev/null | head -n 1 || true)
-if [ -z "$BIN" ]; then
-  BIN=$(find "$HOME" -maxdepth 6 -type f -name 'telegram-bot-api' 2>/dev/null | head -n 1 || true)
-fi
-if [ -z "$BIN" ] || [ ! -f "$BIN" ]; then
-  echo "ERROR: telegram-bot-api binary not found. Listing ~/tgbotapi:"
-  ls -laR "$API_HOME" 2>/dev/null | head -n 50 || echo "~/tgbotapi missing"
+BIN="$API_HOME/bin/telegram-bot-api"
+LOADER="$API_HOME/lib/ld-musl-x86_64.so.1"
+[ -f "$BIN" ] || BIN=$(find "$API_HOME" -maxdepth 5 -type f -name 'telegram-bot-api' | head -n 1)
+[ -f "$LOADER" ] || LOADER=$(find "$API_HOME" -maxdepth 5 -type f -name 'ld-musl-x86_64.so.1' | head -n 1)
+if [ -z "${BIN:-}" ] || [ ! -f "$BIN" ] || [ -z "${LOADER:-}" ] || [ ! -f "$LOADER" ]; then
+  echo "ERROR: binary or musl loader missing in $API_HOME"
+  ls -laR "$API_HOME" | head -n 40
   exit 1
 fi
-chmod +x "$BIN" 2>/dev/null || true
+chmod +x "$BIN" "$LOADER"
 echo "Binary: $BIN"
+echo "Loader: $LOADER"
 
-LDP=$(find "$API_HOME" -type f -name '*.so*' -exec dirname {} \; 2>/dev/null | sort -u | paste -sd: -)
-export LD_LIBRARY_PATH="${LDP}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-MISSING=$(ldd "$BIN" 2>/dev/null | grep "not found" || true)
-if [ -n "$MISSING" ]; then
-  echo "ERROR: Missing shared libraries for binary:"
-  echo "$MISSING"
+VENV_PY="$BOT_DIR/.venv/bin/python"
+if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -c "import ssl, telegram, pymongo" 2>/dev/null; then
+  echo "ERROR: $VENV_PY failed import check (ssl/telegram/pymongo)."
+  "$VENV_PY" -c "import ssl, telegram, pymongo" 2>&1 || true
   exit 1
 fi
-echo "Shared libraries OK"
-
-mkdir -p "$API_DATA" "$API_TMP"
+echo "Bot venv Python OK (telegram + pymongo + ssl present)"
 
 echo "=== 2/6 Credentials (Enter keeps saved values) ==="
-read -s -p "Bot Token (invisible): " IN_TOK; echo
+read -s -p "Bot Token (Enter = keep run.sh token): " IN_TOK; echo
 read -p "API ID [Enter = use config.env]: " IN_AID
 read -s -p "API HASH (invisible, Enter = use config.env): " IN_AH; echo
 
-export BOT_DIR IN_TOK IN_AID IN_AH API_HOME
+export BOT_DIR API_HOME IN_TOK IN_AID IN_AH BIN LOADER
 python3 - <<'PY'
 import os, re, shlex
 from pathlib import Path
 
 bot_dir = Path(os.environ["BOT_DIR"])
 api_home = Path(os.environ["API_HOME"])
+bin_path = os.environ["BIN"]
+loader = os.environ["LOADER"]
 
 def read_kv(path):
     d = {}
@@ -58,53 +55,77 @@ def read_kv(path):
                 d[k] = v
     return d
 
-old_run = read_kv(bot_dir / "run.sh")
 old_api = read_kv(api_home / "config.env")
-prev = read_kv(bot_dir / "local-bot.env")
+prev_api = read_kv(api_home / "local_api.env")
+api_id = os.environ["IN_AID"] or prev_api.get("API_ID") or old_api.get("API_ID", "")
+api_hash = os.environ["IN_AH"] or prev_api.get("API_HASH") or old_api.get("API_HASH", "")
+if not api_id or not api_hash:
+    raise SystemExit("ERROR: API_ID and API_HASH are required.")
 
-token = os.environ["IN_TOK"] or prev.get("BOT_TOKEN") or old_run.get("BOT_TOKEN", "")
-api_id = os.environ["IN_AID"] or prev.get("API_ID") or old_api.get("API_ID", "")
-api_hash = os.environ["IN_AH"] or prev.get("API_HASH") or old_api.get("API_HASH", "")
-admin_ids = old_run.get("ADMIN_IDS") or prev.get("ADMIN_IDS", "")
+api_env = api_home / "local_api.env"
+api_env.write_text(f"API_ID={shlex.quote(api_id)}\nAPI_HASH={shlex.quote(api_hash)}\n", encoding="utf-8")
+api_env.chmod(0o600)
+(api_home / "config.env").write_text(f'API_ID="{api_id}"\nAPI_HASH="{api_hash}"\n', encoding="utf-8")
+(api_home / "config.env").chmod(0o600)
 
-if not token or not api_id or not api_hash:
-    raise SystemExit("ERROR: BOT_TOKEN, API_ID and API_HASH are all required.")
-if not admin_ids:
-    admin_ids = input("Enter ADMIN_IDS (your numeric Telegram ID): ").strip()
-if not admin_ids:
-    raise SystemExit("ERROR: ADMIN_IDS is required.")
+run_lines = (bot_dir / "run.sh").read_text(encoding="utf-8").splitlines()
+kept = []
+for line in run_lines:
+    s = line.strip()
+    if s.endswith("bot.py") or ("bot.py" in s and s.startswith(("python", "python3"))):
+        continue
+    kept.append(line)
 
-skip = {"PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "VIRTUAL_ENV", "BOT_API_BASE_URL",
-        "BOT_TOKEN", "ADMIN_IDS", "MAX_UPLOAD_MB", "TARGET_SIZE_MB", "MONGO_URI", "MONGO_DB"}
-env = {}
-for k, v in {**old_run, **prev}.items():
-    if k not in skip and "$" not in v and "`" not in v and "\n" not in v:
-        env[k] = v
+if os.environ["IN_TOK"]:
+    if "\n" in os.environ["IN_TOK"] or '"' in os.environ["IN_TOK"]:
+        raise SystemExit("ERROR: invalid token characters")
+    kept.append(f'export BOT_TOKEN="{os.environ["IN_TOK"]}"')
+    token_val = os.environ["IN_TOK"]
+else:
+    token_val = read_kv(bot_dir / "run.sh").get("BOT_TOKEN", "")
+    prev_runner = bot_dir / "run_local_bot.sh"
+    if not token_val and prev_runner.exists():
+        m = re.search(r'export BOT_TOKEN="([^"]+)"', prev_runner.read_text(encoding="utf-8"))
+        if m:
+            token_val = m.group(1)
+            kept.append(f'export BOT_TOKEN="{token_val}"')
 
-env["BOT_TOKEN"] = token
-env["ADMIN_IDS"] = admin_ids
-env["MONGO_URI"] = old_run.get("MONGO_URI") or prev.get("MONGO_URI") or "mongodb://127.0.0.1:27017"
-env["MONGO_DB"] = old_run.get("MONGO_DB") or prev.get("MONGO_DB") or "dlbot"
-env["BOT_API_BASE_URL"] = "http://127.0.0.1:8081"
-env["MAX_UPLOAD_MB"] = "1950"
-env["TARGET_SIZE_MB"] = "1850"
+if not token_val:
+    raise SystemExit("ERROR: BOT_TOKEN not found in run.sh and prompt was empty. Re-run and paste token.")
 
-env_file = bot_dir / "local-bot.env"
-env_file.write_text("".join(f"{k}={shlex.quote(v)}\n" for k, v in env.items()), encoding="utf-8")
-env_file.chmod(0o600)
-print("Saved env to", env_file)
+kept.append('export BOT_API_BASE_URL="http://127.0.0.1:8081"')
+kept.append('export MAX_UPLOAD_MB="1950"')
+kept.append('export TARGET_SIZE_MB="1850"')
+kept.append(f'exec {shlex.quote(str(bot_dir / ".venv/bin/python"))} -u bot.py')
 
-(api_home / "config.env").write_text(
-    f"API_ID={shlex.quote(api_id)}\nAPI_HASH={shlex.quote(api_hash)}\n",
+runner = bot_dir / "run_local_bot.sh"
+runner.write_text("\n".join(kept) + "\n", encoding="utf-8")
+runner.chmod(0o700)
+
+lb = bot_dir / "local-bot.env"
+lb.write_text(f'BOT_TOKEN="{token_val}"\n', encoding="utf-8")
+lb.chmod(0o600)
+
+api_runner = api_home / "run_local_api.sh"
+api_runner.write_text(
+    "#!/usr/bin/env bash\n"
+    f'cd "{api_home}"\n'
+    'set -a; source "$HOME/tgbotapi/local_api.env"; set +a\n'
+    f'exec "{loader}" --library-path "{api_home}/usr/lib:{api_home}/lib" '
+    f'"{bin_path}" --local --api-id="$API_ID" --api-hash="$API_HASH" '
+    '--dir="$PWD/data" --temp-dir="$PWD/tmp" --http-port=8081 --http-ip-address=127.0.0.1 '
+    '--log="$PWD/server.log" --verbosity=2\n',
     encoding="utf-8",
 )
-(api_home / "config.env").chmod(0o600)
+(api_home / "run_local_api.sh").chmod(0o700)
+(api_home / "data").mkdir(exist_ok=True)
+(api_home / "tmp").mkdir(exist_ok=True)
+print("Launchers written OK")
 PY
 
-echo "=== 3/6 Patch bot.py and find working Python ==="
-export API_BIN="$BIN" API_LDP="$LDP"
+echo "=== 3/6 Patch bot.py (idempotent, with backup) ==="
 python3 - <<'PY'
-import os, re, shlex, shutil, subprocess
+import os, re, shutil
 from pathlib import Path
 
 bot_dir = Path(os.environ["BOT_DIR"])
@@ -149,74 +170,29 @@ if "BOT_API_BASE_URL" not in src:
 compile(src, str(p), "exec")
 p.write_text(src, encoding="utf-8")
 print("bot.py patched + syntax check OK")
-
-cands = []
-run_txt = (bot_dir / "run.sh").read_text(encoding="utf-8", errors="ignore") if (bot_dir / "run.sh").exists() else ""
-for m in re.finditer(r"(?:source|\.)\s+([^\s]+/activate)", run_txt):
-    cands.append(str(Path(m.group(1).replace("$HOME", str(Path.home()))).parent / "python"))
-for c in [bot_dir / "venv/bin/python", bot_dir / ".venv/bin/python", Path.home() / "venv/bin/python", Path(shutil.which("python3") or "/usr/bin/python3")]:
-    cands.append(str(c))
-
-py_bin = None
-seen = set()
-for c in cands:
-    c = str(Path(c).resolve()) if Path(c).exists() else c
-    if c in seen or not Path(c).exists():
-        continue
-    seen.add(c)
-    r = subprocess.run([c, "-c", "import pymongo, telegram"], capture_output=True)
-    if r.returncode == 0:
-        py_bin = c
-        break
-
-if not py_bin:
-    py_bin = shutil.which("python3")
-    print("pymongo/telegram missing in detected Python; installing for user (--user --break-system-packages)...")
-    subprocess.run([py_bin, "-m", "pip", "install", "--user", "--break-system-packages", "-r", str(bot_dir / "requirements.txt"), "pymongo"], check=True)
-print("Python interpreter:", py_bin)
-
-(bot_dir / "run_local_bot.sh").write_text(
-    "#!/usr/bin/env bash\n"
-    "cd \"$HOME/bot\"\n"
-    "set -a; source \"$HOME/bot/local-bot.env\"; set +a\n"
-    f"exec {shlex.quote(py_bin)} -u bot.py\n",
-    encoding="utf-8",
-)
-(bot_dir / "run_local_bot.sh").chmod(0o700)
-
-bin_path = os.environ["API_BIN"]
-ldp = os.environ["API_LDP"]
-(bot_dir.parent / "tgbotapi" / "run_local_api.sh").write_text(
-    "#!/usr/bin/env bash\n"
-    f"export LD_LIBRARY_PATH={shlex.quote(ldp)}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\n"
-    "set -a; source \"$HOME/tgbotapi/config.env\"; set +a\n"
-    f"exec {shlex.quote(bin_path)} --local --api-id=\"$API_ID\" --api-hash=\"$API_HASH\" "
-    "--http-port=8081 --http-ip-address=127.0.0.1 "
-    "\"--dir=$HOME/tg-api-data\" \"--temp-dir=$HOME/tg-api-tmp\" "
-    "\"--log=$HOME/tgbotapi/server.log\" --verbosity=2\n",
-    encoding="utf-8",
-)
-(bot_dir.parent / "tgbotapi" / "run_local_api.sh").chmod(0o700)
 PY
 
 echo "=== 4/6 Restart local Telegram Bot API server ==="
-if [ -f "$API_HOME/stop.sh" ]; then bash "$API_HOME/stop.sh" >/dev/null 2>&1 || true; fi
+bash "$API_HOME/stop.sh" >/dev/null 2>&1 || true
+pkill -u "$(id -u)" -f "ld-musl-x86_64.so.1" || true
 pkill -u "$(id -u)" -f "[t]elegram-bot-api" || true
 sleep 2
-rm -f "$API_HOME/server.log"
-nohup setsid bash "$API_HOME/run_local_api.sh" >/dev/null 2>&1 < /dev/null &
+rm -f "$API_HOME/server.log" "$API_HOME/nohup.log"
+nohup bash "$API_HOME/run_local_api.sh" > "$API_HOME/nohup.log" 2>&1 < /dev/null &
 API_PID=$!
 echo "$API_PID" > "$API_HOME/server.pid"
-sleep 3
+sleep 4
 if ! kill -0 "$API_PID" 2>/dev/null; then
-  echo "ERROR: local Bot API process exited immediately. Log:"
-  tail -n 60 "$API_HOME/server.log" 2>/dev/null || true
+  echo "ERROR: local Bot API process exited immediately."
+  echo "--- server.log ---"; tail -n 60 "$API_HOME/server.log" 2>/dev/null || true
+  echo "--- nohup.log ---"; tail -n 40 "$API_HOME/nohup.log" 2>/dev/null || true
   exit 1
 fi
+echo "Local Bot API process alive (PID $API_PID)"
 
 echo "=== 5/6 Stop old bot, logOut from cloud, verify local getMe ==="
 pkill -u "$(id -u)" -f "[b]ot.py" || true
-TOKEN_VAL=$(python3 -c "import shlex,os; lines=open(os.path.expanduser('~/bot/local-bot.env')).read().splitlines(); print([shlex.split(l)[0].split('=',1)[1] for l in lines if l.startswith('BOT_TOKEN=')][0])")
+TOKEN_VAL=$(cut -d'"' -f2 "$BOT_DIR/local-bot.env")
 LOGOUT_RES=$(curl -s -m 30 "https://api.telegram.org/bot${TOKEN_VAL}/logOut" || true)
 echo "Cloud logOut: $LOGOUT_RES"
 
@@ -240,13 +216,16 @@ if [ "$OK" != "1" ]; then
   echo "ERROR: local getMe failed. Last response: $R"
   echo "----- last 60 lines of tgbotapi/server.log -----"
   tail -n 60 "$API_HOME/server.log" 2>/dev/null || true
+  echo "----- nohup.log -----"
+  tail -n 30 "$API_HOME/nohup.log" 2>/dev/null || true
   exit 1
 fi
 
 echo "=== 6/6 Start bot on local API (survives SSH disconnect) ==="
 cd "$BOT_DIR"
+[ -f bot.log ] && cp bot.log bot.log.prev || true
 : > "$BOT_DIR/bot.log"
-nohup setsid bash "$BOT_DIR/run_local_bot.sh" >> "$BOT_DIR/bot.log" 2>&1 < /dev/null &
+nohup bash "$BOT_DIR/run_local_bot.sh" >> "$BOT_DIR/bot.log" 2>&1 < /dev/null &
 BOT_PID=$!
 echo "$BOT_PID" > "$BOT_DIR/bot.pid"
 sleep 12
