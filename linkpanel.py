@@ -13,7 +13,12 @@ import os
 import uuid
 from urllib.parse import parse_qs, urlparse
 
-from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+from telegram import (
+    InlineKeyboardButton as Btn,
+    InlineKeyboardMarkup as Markup,
+    InputFile,
+    InputMediaPhoto,
+)
 
 import ytpro
 
@@ -304,7 +309,7 @@ def list_text(p):
         head += f"{count} • صفحه {p['page'] + 1} از {pages}\n"
     else:
         head += count + "\n"
-    hint = "روی هر ویدیو بزن تا انتخاب شود؛ برای لغو دوباره رویش بزن."
+    hint = "روی هر ویدیو بزن تا انتخاب شود و جزئیات و پوسترش را ببینی؛ برای لغو دوباره بزن."
     return head + (hint if BTN_STYLE else hint[:-1] + " (نشان ●).")
 
 
@@ -344,6 +349,129 @@ async def refresh_list(q, p):
         await q.edit_message_text(list_text(p), reply_markup=list_view(p))
     except Exception:
         pass
+
+
+def detail_caption(info):
+    d = engine()
+    title = " ".join(str(info.get("title") or "ویدیو").split())[:140]
+    author = info.get("channel") or info.get("uploader") or info.get("creator") or ""
+    dur = info.get("duration")
+    views = info.get("view_count")
+    meta = []
+    if author:
+        meta.append(str(author))
+    if dur:
+        meta.append("⏱ " + d._fmt_dur(dur))
+    if views:
+        meta.append(f"👁 {views:,}")
+
+    sizes = d._size_by_height(info) or {}
+    if not sizes:  # پشتیبان برای سایت‌هایی مثل اینستاگرام که اندازه در فرمت متفاوت می‌آید
+        for f in info.get("formats") or []:
+            h = f.get("height")
+            sz = f.get("filesize") or f.get("filesize_approx")
+            if h and sz:
+                sizes[h] = max(sizes.get(h, 0), sz)
+    best_h = max(sizes) if sizes else None
+    size_txt = d._fmt_size(sizes.get(best_h)) if best_h else "نامشخص"
+    if size_txt == "?":
+        size_txt = "نامشخص"
+    quality = f"بالاترین ({best_h}p)" if best_h else "بالاترین"
+
+    lines = [f"🎬 {title}"]
+    if meta:
+        lines.append(" • ".join(meta))
+    lines += ["", "فرمت: 🎬 MP4", f"کیفیت: {quality}", f"حجم تقریبی: {size_txt}"]
+    return "\n".join(lines)[:1020]
+
+
+def detail_thumb_urls(info):
+    urls = ytpro.thumb_candidates(info) if info.get("id") else []
+    if info.get("thumbnail"):
+        urls.append(info["thumbnail"])
+    urls += [t.get("url") for t in reversed(info.get("thumbnails") or []) if t.get("url")]
+    out = []
+    for u in urls:
+        if u and u.startswith("http") and u not in out:
+            out.append(u)
+    return out[:8]
+
+
+async def render_detail(bot, p, caption, poster, thumb_url):
+    """یک کارت جزئیات در چت نگه می‌دارد و با هر انتخاب به‌روزش می‌کند (هم عکس هم متن)."""
+    msg_id = p.get("detail_msg_id")
+    photo_ready = bool(poster or thumb_url)
+    if msg_id and bool(p.get("detail_is_photo")) == photo_ready:
+        try:
+            if photo_ready:
+                if poster:
+                    data, ext = poster
+                    media = InputMediaPhoto(
+                        media=InputFile(io.BytesIO(data), filename=f"poster.{ext}"), caption=caption)
+                else:
+                    media = InputMediaPhoto(media=thumb_url, caption=caption)
+                await bot.edit_message_media(chat_id=p["chat"], message_id=msg_id, media=media)
+            else:
+                await bot.edit_message_text(chat_id=p["chat"], message_id=msg_id, text=caption)
+            return
+        except Exception:
+            pass
+
+    # اگر ویرایش ممکن نبود، کارت قبلی پاک می‌شود تا همیشه فقط یک کارت جزئیات در چت بماند
+    if msg_id:
+        try:
+            await bot.delete_message(chat_id=p["chat"], message_id=msg_id)
+        except Exception:
+            pass
+        p["detail_msg_id"] = None
+
+    if poster:
+        try:
+            data, ext = poster
+            m = await bot.send_photo(p["chat"], InputFile(io.BytesIO(data), filename=f"poster.{ext}"),
+                                     caption=caption)
+            p["detail_msg_id"], p["detail_is_photo"] = m.message_id, True
+            return
+        except Exception:
+            pass
+    if thumb_url:
+        try:
+            m = await bot.send_photo(p["chat"], thumb_url, caption=caption)
+            p["detail_msg_id"], p["detail_is_photo"] = m.message_id, True
+            return
+        except Exception:
+            pass
+    m = await bot.send_message(p["chat"], caption)
+    p["detail_msg_id"], p["detail_is_photo"] = m.message_id, False
+
+
+async def show_item_details(bot, p, idx):
+    """جزئیات کامل و پوستر ویدیوی انتخاب‌شده را برای یوتیوب/اینستاگرام می‌خواند و نشان می‌دهد."""
+    if not (0 <= idx < len(p.get("items", []))):
+        return
+    p["detail_idx"] = idx
+    cache = p.setdefault("detail_cache", {})
+    if idx in cache:
+        caption, poster, thumb_url = cache[idx]
+    else:
+        url = video_url(p["items"][idx])
+        try:
+            info = await asyncio.to_thread(extract, url, False)
+            caption = detail_caption(info)
+            poster = await asyncio.to_thread(ytpro.fetch_thumb, detail_thumb_urls(info))
+            thumb_url = info.get("thumbnail")
+        except Exception as e:
+            print("detail failed:", url, str(e)[:200])
+            if p.get("detail_idx") == idx:
+                await bot.send_message(p["chat"], "⚠️ جزئیات این ویدیو خوانده نشد.\n" + ytpro.friendly_error(e))
+            return
+        if len(cache) >= 20:
+            cache.pop(next(iter(cache)))
+        cache[idx] = (caption, poster, thumb_url)
+    # اگر کاربر در همین فاصله روی ویدیوی دیگری زده باشد، کارت قبلی را دوباره نکشیم جلو
+    if p.get("detail_idx") != idx:
+        return
+    await render_detail(bot, p, caption, poster, thumb_url)
 
 
 def quality_keys(p):
@@ -502,6 +630,7 @@ async def on_button(update, context, u):
     elif cmd == "list":
         B.spawn(open_list(bot, p))
     elif cmd in ("page", "tick"):
+        idx = None
         if cmd == "page":
             p["page"] = int(args[0])
         else:
@@ -509,6 +638,8 @@ async def on_button(update, context, u):
             if 0 <= idx < len(p["items"]):
                 p["sel"] ^= {idx}
         await refresh_list(q, p)
+        if idx is not None and 0 <= idx < len(p["items"]):
+            B.spawn(show_item_details(bot, p, idx))
     elif cmd == "dl":
         n = len(p["sel"]) or len(p["items"])
         await bot.send_message(chat_id, f"{n} ویدیو. با چه کیفیتی؟",
@@ -541,6 +672,12 @@ async def on_button(update, context, u):
     elif cmd == "go":
         await start(bot, p, u, p["url"], p["title"])
     elif cmd == "close":
+        if p.get("detail_msg_id"):
+            try:
+                await bot.delete_message(chat_id=chat_id, message_id=p["detail_msg_id"])
+            except Exception:
+                pass
+            p["detail_msg_id"] = None
         await q.message.delete()
     return True
 
