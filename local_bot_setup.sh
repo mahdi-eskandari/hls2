@@ -1,72 +1,136 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset LD_LIBRARY_PATH
 
 BOT_DIR="$HOME/bot"
-API_HOME="$HOME/tgbotapi"
+CLEAN="$HOME/tgbotapi-clean"
 
-echo "=== 1/6 Verify binary loader, musl libs and bot venv ==="
-[ -f "$BOT_DIR/bot.py" ] || { echo "ERROR: $BOT_DIR/bot.py not found"; exit 1; }
-BIN="$API_HOME/bin/telegram-bot-api"
-LOADER="$API_HOME/lib/ld-musl-x86_64.so.1"
-[ -f "$BIN" ] || BIN=$(find "$API_HOME" -maxdepth 5 -type f -name 'telegram-bot-api' | head -n 1)
-[ -f "$LOADER" ] || LOADER=$(find "$API_HOME" -maxdepth 5 -type f -name 'ld-musl-x86_64.so.1' | head -n 1)
-if [ -z "${BIN:-}" ] || [ ! -f "$BIN" ] || [ -z "${LOADER:-}" ] || [ ! -f "$LOADER" ]; then
-  echo "ERROR: binary or musl loader missing in $API_HOME"
-  ls -laR "$API_HOME" | head -n 40
-  exit 1
-fi
-chmod +x "$BIN" "$LOADER"
-echo "Binary: $BIN"
-echo "Loader: $LOADER"
+echo "=== 1/7 Check bot .venv and old local bot ==="
+[ -x "$BOT_DIR/.venv/bin/python" ] || { echo "ERROR: $BOT_DIR/.venv/bin/python not found"; exit 1; }
+"$BOT_DIR/.venv/bin/python" -c "import ssl, telegram, pymongo" || { echo "ERROR: bot .venv missing packages"; exit 1; }
+[ -f "$BOT_DIR/bot.py" ] || { echo "ERROR: bot.py missing"; exit 1; }
+echo "Bot .venv OK"
 
-VENV_PY="$BOT_DIR/.venv/bin/python"
-if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -c "import ssl, telegram, pymongo" 2>/dev/null; then
-  echo "ERROR: $VENV_PY failed import check (ssl/telegram/pymongo)."
-  "$VENV_PY" -c "import ssl, telegram, pymongo" 2>&1 || true
-  exit 1
-fi
-echo "Bot venv Python OK (telegram + pymongo + ssl present)"
-
-echo "=== 2/6 Credentials (Enter keeps saved values) ==="
-read -s -p "Bot Token (Enter = keep run.sh token): " IN_TOK; echo
-read -p "API ID [Enter = use config.env]: " IN_AID
-read -s -p "API HASH (invisible, Enter = use config.env): " IN_AH; echo
-
-export BOT_DIR API_HOME IN_TOK IN_AID IN_AH BIN LOADER
+echo "=== 2/7 Download consistent official Bot API binary + musl libs (no root) ==="
+mkdir -p "$CLEAN"
+export CLEAN
 python3 - <<'PY'
-import os, re, shlex
+import os, json, tarfile, io, urllib.request
+from pathlib import Path
+
+out = Path(os.environ["CLEAN"])
+repo = "aiogram/telegram-bot-api"
+ua = {"User-Agent": "curl/8.0"}
+
+def req(url, accept=None):
+    h = dict(ua)
+    if accept:
+        h["Accept"] = accept
+    return urllib.request.Request(url, headers=h)
+
+tok = json.load(urllib.request.urlopen(req(
+    f"https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repo}:pull"
+), timeout=30))["token"]
+
+def get(url, accept=None):
+    r = req(url, accept)
+    r.add_header("Authorization", "Bearer " + tok)
+    return urllib.request.urlopen(r, timeout=120).read()
+
+m = json.loads(get(
+    f"https://registry-1.docker.io/v2/{repo}/manifests/latest",
+    "application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json",
+))
+if "manifests" in m:
+    dig = [x["digest"] for x in m["manifests"]
+           if x["platform"].get("architecture") == "amd64" and x["platform"].get("os") == "linux"][0]
+    m = json.loads(get(
+        f"https://registry-1.docker.io/v2/{repo}/manifests/{dig}",
+        "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json",
+    ))
+
+def wanted(n):
+    base = n.rsplit("/", 1)[-1]
+    return (
+        n in ("lib/ld-musl-x86_64.so.1", "lib/libc.musl-x86_64.so.1",
+              "usr/local/bin/telegram-bot-api")
+        or (n.startswith("usr/lib/") and (
+            base.startswith("libstdc++.so") or base.startswith("libgcc_s.so")
+            or base.startswith("libz.so") or base.startswith("libssl.so")
+            or base.startswith("libcrypto.so")
+        ))
+    )
+
+count = 0
+for l in m["layers"]:
+    raw = get(f"https://registry-1.docker.io/v2/{repo}/blobs/{l['digest']}")
+    t = tarfile.open(fileobj=io.BytesIO(raw), mode="r:*")
+    for mem in t.getmembers():
+        n = mem.name[2:] if mem.name.startswith("./") else mem.name
+        if not wanted(n) or n.endswith("/"):
+            continue
+        p = out / n
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() or p.is_symlink():
+            p.unlink()
+        if mem.issym():
+            p.symlink_to(mem.linkname)
+        elif mem.isfile():
+            p.write_bytes(t.extractfile(mem).read())
+            p.chmod(0o755)
+            count += 1
+
+# copy binary and loader to top-level for short clean paths
+import shutil
+shutil.copyfile(out / "usr/local/bin/telegram-bot-api", out / "telegram-bot-api")
+(out / "telegram-bot-api").chmod(0o755)
+shutil.copyfile(out / "lib/ld-musl-x86_64.so.1", out / "ld-musl-x86_64.so.1")
+(out / "ld-musl-x86_64.so.1").chmod(0o755)
+print("Extracted files:", count)
+PY
+
+MUSL="$CLEAN/ld-musl-x86_64.so.1"
+LIBP="$CLEAN/lib:$CLEAN/usr/lib"
+"$MUSL" --library-path "$LIBP" "$CLEAN/telegram-bot-api" --version
+echo "Binary smoke test passed"
+
+echo "=== 3/7 Credentials (Enter keeps saved values) ==="
+read -s -p "Bot Token (Enter = keep run.sh token): " IN_TOK; echo
+read -p "API ID [Enter = use saved]: " IN_AID
+read -s -p "API HASH (invisible, Enter = use saved): " IN_AH; echo
+
+export BOT_DIR CLEAN IN_TOK IN_AID IN_AH
+python3 - <<'PY'
+import os, re
 from pathlib import Path
 
 bot_dir = Path(os.environ["BOT_DIR"])
-api_home = Path(os.environ["API_HOME"])
-bin_path = os.environ["BIN"]
-loader = os.environ["LOADER"]
+clean = Path(os.environ["CLEAN"])
 
 def read_kv(path):
     d = {}
     p = Path(path)
     if p.exists():
         for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
-            m = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
-            if m:
-                k, v = m.group(1), m.group(2).strip()
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.strip().split("=", 1)
+                v = v.strip()
                 if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
                     v = v[1:-1]
                 d[k] = v
     return d
 
-old_api = read_kv(api_home / "config.env")
-prev_api = read_kv(api_home / "local_api.env")
+old_api = read_kv(Path.home() / "tgbotapi/config.env")
+prev_api = read_kv(clean / "api.env")
 api_id = os.environ["IN_AID"] or prev_api.get("API_ID") or old_api.get("API_ID", "")
 api_hash = os.environ["IN_AH"] or prev_api.get("API_HASH") or old_api.get("API_HASH", "")
 if not api_id or not api_hash:
-    raise SystemExit("ERROR: API_ID and API_HASH are required.")
+    raise SystemExit("ERROR: API_ID and API_HASH required")
 
-api_env = api_home / "local_api.env"
-api_env.write_text(f"API_ID={shlex.quote(api_id)}\nAPI_HASH={shlex.quote(api_hash)}\n", encoding="utf-8")
-api_env.chmod(0o600)
-(api_home / "config.env").write_text(f'API_ID="{api_id}"\nAPI_HASH="{api_hash}"\n', encoding="utf-8")
-(api_home / "config.env").chmod(0o600)
+(clean / "api.env").write_text(
+    f'API_ID="{api_id}"\nAPI_HASH="{api_hash}"\n', encoding="utf-8"
+)
+(clean / "api.env").chmod(0o600)
 
 run_lines = (bot_dir / "run.sh").read_text(encoding="utf-8").splitlines()
 kept = []
@@ -76,54 +140,42 @@ for line in run_lines:
         continue
     kept.append(line)
 
-if os.environ["IN_TOK"]:
-    if "\n" in os.environ["IN_TOK"] or '"' in os.environ["IN_TOK"]:
-        raise SystemExit("ERROR: invalid token characters")
-    kept.append(f'export BOT_TOKEN="{os.environ["IN_TOK"]}"')
-    token_val = os.environ["IN_TOK"]
+token_val = os.environ["IN_TOK"]
+if token_val:
+    kept.append(f'export BOT_TOKEN="{token_val}"')
 else:
-    token_val = read_kv(bot_dir / "run.sh").get("BOT_TOKEN", "")
-    prev_runner = bot_dir / "run_local_bot.sh"
-    if not token_val and prev_runner.exists():
-        m = re.search(r'export BOT_TOKEN="([^"]+)"', prev_runner.read_text(encoding="utf-8"))
-        if m:
-            token_val = m.group(1)
-            kept.append(f'export BOT_TOKEN="{token_val}"')
-
-if not token_val:
-    raise SystemExit("ERROR: BOT_TOKEN not found in run.sh and prompt was empty. Re-run and paste token.")
+    m = re.search(r'^\s*export BOT_TOKEN="?([^"\n]+)"?', (bot_dir / "run.sh").read_text(encoding="utf-8"), re.M)
+    if not m:
+        raise SystemExit("ERROR: BOT_TOKEN missing in run.sh; re-run and paste token")
+    token_val = m.group(1)
 
 kept.append('export BOT_API_BASE_URL="http://127.0.0.1:8081"')
 kept.append('export MAX_UPLOAD_MB="1950"')
 kept.append('export TARGET_SIZE_MB="1850"')
-kept.append(f'exec {shlex.quote(str(bot_dir / ".venv/bin/python"))} -u bot.py')
+kept.append(f'exec "{bot_dir}/.venv/bin/python" -u bot.py')
 
-runner = bot_dir / "run_local_bot.sh"
-runner.write_text("\n".join(kept) + "\n", encoding="utf-8")
-runner.chmod(0o700)
+(bot_dir / "run_local_bot.sh").write_text("\n".join(kept) + "\n", encoding="utf-8")
+(bot_dir / "run_local_bot.sh").chmod(0o700)
+(clean / "bot_token.env").write_text(f'BOT_TOKEN="{token_val}"\n', encoding="utf-8")
+(clean / "bot_token.env").chmod(0o600)
 
-lb = bot_dir / "local-bot.env"
-lb.write_text(f'BOT_TOKEN="{token_val}"\n', encoding="utf-8")
-lb.chmod(0o600)
-
-api_runner = api_home / "run_local_api.sh"
-api_runner.write_text(
+(clean / "run_api.sh").write_text(
     "#!/usr/bin/env bash\n"
-    f'cd "{api_home}"\n'
-    'set -a; source "$HOME/tgbotapi/local_api.env"; set +a\n'
-    f'exec "{loader}" --library-path "{api_home}/usr/lib:{api_home}/lib" '
-    f'"{bin_path}" --local --api-id="$API_ID" --api-hash="$API_HASH" '
-    '--dir="$PWD/data" --temp-dir="$PWD/tmp" --http-port=8081 --http-ip-address=127.0.0.1 '
-    '--log="$PWD/server.log" --verbosity=2\n',
+    f'cd "{clean}"\n'
+    'set -a; source "$HOME/tgbotapi-clean/api.env"; set +a\n'
+    f'exec "{clean}/ld-musl-x86_64.so.1" --library-path "{clean}/lib:{clean}/usr/lib" '
+    f'"{clean}/telegram-bot-api" --local --api-id="$API_ID" --api-hash="$API_HASH" '
+    f'--dir="{clean}/data" --temp-dir="{clean}/tmp" --http-port=8081 --http-ip-address=127.0.0.1 '
+    '--verbosity=1\n',
     encoding="utf-8",
 )
-(api_home / "run_local_api.sh").chmod(0o700)
-(api_home / "data").mkdir(exist_ok=True)
-(api_home / "tmp").mkdir(exist_ok=True)
-print("Launchers written OK")
+(clean / "run_api.sh").chmod(0o700)
+(clean / "data").mkdir(exist_ok=True)
+(clean / "tmp").mkdir(exist_ok=True)
+print("Launchers ready")
 PY
 
-echo "=== 3/6 Patch bot.py (idempotent, with backup) ==="
+echo "=== 4/7 Patch bot.py (with backup) ==="
 python3 - <<'PY'
 import os, re, shutil
 from pathlib import Path
@@ -141,7 +193,7 @@ for name, repl in [
 ]:
     src, n = re.subn(rf"^{name}\s*=.*$", repl, src, count=1, flags=re.M)
     if n != 1:
-        raise SystemExit(f"{name} line not found in bot.py")
+        raise SystemExit(f"{name} line not found")
 
 old_builder = '''    builder = (
         Application.builder().token(BOT_TOKEN).post_init(post_init)
@@ -164,35 +216,34 @@ new_builder = '''    api_base = os.environ.get("BOT_API_BASE_URL", "https://api.
     if proxy:'''
 if "BOT_API_BASE_URL" not in src:
     if old_builder not in src:
-        raise SystemExit("builder block pattern not found")
+        raise SystemExit("builder block not found")
     src = src.replace(old_builder, new_builder, 1)
 
 compile(src, str(p), "exec")
 p.write_text(src, encoding="utf-8")
-print("bot.py patched + syntax check OK")
+print("bot.py patched + syntax OK")
 PY
 
-echo "=== 4/6 Restart local Telegram Bot API server ==="
-bash "$API_HOME/stop.sh" >/dev/null 2>&1 || true
+echo "=== 5/7 Start clean local Bot API server ==="
+bash "$HOME/tgbotapi/stop.sh" >/dev/null 2>&1 || true
 pkill -u "$(id -u)" -f "ld-musl-x86_64.so.1" || true
 pkill -u "$(id -u)" -f "[t]elegram-bot-api" || true
 sleep 2
-rm -f "$API_HOME/server.log" "$API_HOME/nohup.log"
-nohup bash "$API_HOME/run_local_api.sh" > "$API_HOME/nohup.log" 2>&1 < /dev/null &
+rm -f "$CLEAN/server.out"
+nohup bash "$CLEAN/run_api.sh" > "$CLEAN/server.out" 2>&1 < /dev/null &
 API_PID=$!
-echo "$API_PID" > "$API_HOME/server.pid"
+echo "$API_PID" > "$CLEAN/api.pid"
 sleep 4
 if ! kill -0 "$API_PID" 2>/dev/null; then
-  echo "ERROR: local Bot API process exited immediately."
-  echo "--- server.log ---"; tail -n 60 "$API_HOME/server.log" 2>/dev/null || true
-  echo "--- nohup.log ---"; tail -n 40 "$API_HOME/nohup.log" 2>/dev/null || true
+  echo "ERROR: Bot API exited immediately. Log:"
+  tail -n 50 "$CLEAN/server.out" || true
   exit 1
 fi
-echo "Local Bot API process alive (PID $API_PID)"
+echo "Bot API alive on port 8081 (PID $API_PID)"
 
-echo "=== 5/6 Stop old bot, logOut from cloud, verify local getMe ==="
+echo "=== 6/7 Stop old bot, logOut cloud, verify local getMe ==="
 pkill -u "$(id -u)" -f "[b]ot.py" || true
-TOKEN_VAL=$(cut -d'"' -f2 "$BOT_DIR/local-bot.env")
+TOKEN_VAL=$(cut -d'"' -f2 "$CLEAN/bot_token.env")
 LOGOUT_RES=$(curl -s -m 30 "https://api.telegram.org/bot${TOKEN_VAL}/logOut" || true)
 echo "Cloud logOut: $LOGOUT_RES"
 
@@ -214,14 +265,12 @@ done
 
 if [ "$OK" != "1" ]; then
   echo "ERROR: local getMe failed. Last response: $R"
-  echo "----- last 60 lines of tgbotapi/server.log -----"
-  tail -n 60 "$API_HOME/server.log" 2>/dev/null || true
-  echo "----- nohup.log -----"
-  tail -n 30 "$API_HOME/nohup.log" 2>/dev/null || true
+  echo "----- last 60 lines of tgbotapi-clean/server.out -----"
+  tail -n 60 "$CLEAN/server.out" 2>/dev/null || true
   exit 1
 fi
 
-echo "=== 6/6 Start bot on local API (survives SSH disconnect) ==="
+echo "=== 7/7 Start bot connected to local API ==="
 cd "$BOT_DIR"
 [ -f bot.log ] && cp bot.log bot.log.prev || true
 : > "$BOT_DIR/bot.log"
